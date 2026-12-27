@@ -15,7 +15,7 @@ struct HonorCleanerRootView: View {
     @State private var selectedPaths: Set<String> = []
     @State private var categoryFilter: CleanCategory? = nil
     @State private var searchText = ""
-    @State private var mode: CleanMode = .direct
+    @State private var mode: CleanMode = .quarantine
     @State private var statusText = "等待扫描"
     @State private var isBusy = false
     @State private var showConfirm = false
@@ -235,6 +235,8 @@ struct HonorCleanerRootView: View {
                 Button("取消全选") { selectedPaths.removeAll() }
             }
             .font(.caption)
+            Text("默认只勾「明显过期」项（旧赛季/旧版本、30 天以上未动的缓存、过期临时文件）；近 7 天活跃的资源缓存默认不勾，只有点「全选可清理」才会纳入。默认隔离模式可一键回滚。")
+                .font(.caption2).foregroundColor(.secondary)
             Button {
                 showBreakdown = true
             } label: {
@@ -453,7 +455,7 @@ private struct SearchBar: View {
     }
 }
 
-/// 空间占用分布：按目录树展示，可点开逐级下钻，回答「几十 GB 到底占在哪」
+/// 空间占用分布：自动按「最后修改时间」区分新旧，并支持目录树逐级下钻
 private struct DirectoryBreakdownView: View {
     let report: ScanReport
     @Environment(\.dismiss) private var dismiss
@@ -463,6 +465,9 @@ private struct DirectoryBreakdownView: View {
         let id: String       // 目录完整相对路径
         let name: String     // 目录名
         let bytes: Int64
+        let latestAt: TimeInterval
+        let oldBytes: Int64  // 30 天以上未动
+        let midBytes: Int64  // 7~30 天
         let children: [DirNode]
     }
 
@@ -472,20 +477,39 @@ private struct DirectoryBreakdownView: View {
         var id: String { "\(depth)|\(node.id)" }
     }
 
+    private static let week: TimeInterval = 7 * 86400
+    private static let month: TimeInterval = 30 * 86400
+
     var body: some View {
-        let roots = Array(Self.topLevelNodes(entries: report.entries).prefix(40))
+        let now = Date().timeIntervalSince1970
+        let roots = Array(Self.topLevelNodes(entries: report.entries, now: now).prefix(40))
         let rows = flatten(roots)
         let total = max(report.totalBytes, 1)
+        let buckets = Self.ageBuckets(entries: report.entries, now: now)
+
         NavigationView {
             List {
                 Section {
+                    ageRow(title: "明显旧缓存 · 30 天以上未修改", detail: "默认勾选清理，需要时游戏会自动重新下载",
+                           bytes: buckets.old, total: total, now: now, color: .green)
+                    ageRow(title: "过渡区 · 7～30 天未修改", detail: "可能仍在用，需手动勾选（会消耗等量流量重下）",
+                           bytes: buckets.mid, total: total, now: now, color: .orange)
+                    ageRow(title: "近期活跃 · 7 天内修改", detail: "当前大概率要用，清理时默认不勾，建议保留",
+                           bytes: buckets.recent, total: total, now: now, color: .red)
+                } header: {
+                    Text("自动新旧判断（依据每个文件的最后修改时间）")
+                } footer: {
+                    Text("账号、存档、配置与索引文件始终受保护，不参与上述分档。游戏若提示资源缺失，会自动从服务器重新下载对应部分。")
+                }
+
+                Section {
                     ForEach(rows) { row in
-                        rowView(row, total: total)
+                        rowView(row, total: total, now: now)
                     }
                 } header: {
-                    Text("合计 \(formatBytes(report.totalBytes)) · \(report.entries.filter { !$0.isDirectory }.count) 个文件")
+                    Text("目录明细 · 合计 \(formatBytes(report.totalBytes)) · \(report.entries.filter { !$0.isDirectory }.count) 个文件")
                 } footer: {
-                    Text("点目录可逐级展开查看下一层。QtsVFSCache 是游戏资源缓存（占容器 80%+ 的大头），QtsVFSFile/packages 是按需下载的分包库；回到主界面可点「全选可清理」，或按「游戏资源包 / 游戏资源缓存」筛选后逐项勾选。")
+                    Text("点目录可逐级展开。每行显示该目录「最近修改」和「30 天以上旧缓存」体积；某目录若最近修改在几天内，说明游戏近期仍在读写它。")
                 }
             }
             .listStyle(.insetGrouped)
@@ -495,10 +519,29 @@ private struct DirectoryBreakdownView: View {
     }
 
     @ViewBuilder
-    private func rowView(_ row: FlatRow, total: Int64) -> some View {
+    private func ageRow(title: String, detail: String, bytes: Int64, total: Int64,
+                        now: TimeInterval, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.caption.bold()).foregroundColor(color)
+                Spacer()
+                Text(formatBytes(bytes)).font(.caption.bold())
+                Text(String(format: "%.1f%%", Double(bytes) / Double(total) * 100))
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+            ProgressView(value: Double(bytes) / Double(total))
+                .tint(color)
+            Text(detail).font(.caption2).foregroundColor(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: FlatRow, total: Int64, now: TimeInterval) -> some View {
         let node = row.node
         let hasChildren = !node.children.isEmpty
         let isExpanded = expanded.contains(node.id)
+        let daysAgo = node.latestAt > 0 ? Int(max(0, (now - node.latestAt) / 86400)) : -1
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 if hasChildren {
@@ -518,7 +561,9 @@ private struct DirectoryBreakdownView: View {
             ProgressView(value: Double(node.bytes) / Double(total))
                 .padding(.leading, row.depth == 0 ? 0 : 16)
             if row.depth > 0 {
-                Text(node.id).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                let ageText = daysAgo >= 0 ? "最近修改 \(daysAgo) 天前" : "时间未知"
+                Text("\(node.id) · \(ageText) · 旧缓存 \(formatBytes(node.oldBytes))")
+                    .font(.caption2).foregroundColor(.secondary).lineLimit(2)
                     .padding(.leading, 16)
             }
         }
@@ -546,12 +591,32 @@ private struct DirectoryBreakdownView: View {
         return result
     }
 
-    // MARK: - 目录树构建
+    // MARK: - 新旧分档与目录树构建
+
+    private static func ageBuckets(entries: [ScannedEntry], now: TimeInterval) -> (old: Int64, mid: Int64, recent: Int64) {
+        var old: Int64 = 0
+        var mid: Int64 = 0
+        var recent: Int64 = 0
+        for entry in entries where !entry.isDirectory {
+            let age = now - entry.modifiedAt
+            if age >= month {
+                old += entry.size
+            } else if age >= week {
+                mid += entry.size
+            } else {
+                recent += entry.size
+            }
+        }
+        return (old, mid, recent)
+    }
 
     private final class TreeNode {
         let name: String
         let path: String
         var bytes: Int64 = 0
+        var latestAt: TimeInterval = 0
+        var oldBytes: Int64 = 0
+        var midBytes: Int64 = 0
         var children: [String: TreeNode] = [:]
         init(name: String, path: String) {
             self.name = name
@@ -559,11 +624,12 @@ private struct DirectoryBreakdownView: View {
         }
     }
 
-    private static func buildTree(entries: [ScannedEntry]) -> [TreeNode] {
+    private static func buildTree(entries: [ScannedEntry], now: TimeInterval) -> [TreeNode] {
         let root = TreeNode(name: "", path: "")
         for entry in entries where !entry.isDirectory {
             let comps = entry.relativePath.split(separator: "/").map(String.init)
             guard comps.count > 1 else { continue }
+            let age = now - entry.modifiedAt
             var current = root
             for comp in comps.dropLast() {
                 let childPath = current.path.isEmpty ? comp : current.path + "/" + comp
@@ -575,6 +641,12 @@ private struct DirectoryBreakdownView: View {
                     current.children[comp] = child
                 }
                 child.bytes += entry.size
+                if entry.modifiedAt > child.latestAt { child.latestAt = entry.modifiedAt }
+                if age >= month {
+                    child.oldBytes += entry.size
+                } else if age >= week {
+                    child.midBytes += entry.size
+                }
                 current = child
             }
         }
@@ -585,12 +657,14 @@ private struct DirectoryBreakdownView: View {
         let children = node.children.values
             .map { convert($0) }
             .sorted { $0.bytes > $1.bytes }
-        return DirNode(id: node.path, name: node.name, bytes: node.bytes, children: children)
+        return DirNode(id: node.path, name: node.name, bytes: node.bytes,
+                       latestAt: node.latestAt, oldBytes: node.oldBytes, midBytes: node.midBytes,
+                       children: children)
     }
 
     /// 顶层列表仍按「前 4 层目录」聚合；不足 4 层就到叶子目录为止。点开后展示其下所有子目录。
-    private static func topLevelNodes(entries: [ScannedEntry]) -> [DirNode] {
-        let roots = buildTree(entries: entries).sorted { $0.bytes > $1.bytes }
+    private static func topLevelNodes(entries: [ScannedEntry], now: TimeInterval) -> [DirNode] {
+        let roots = buildTree(entries: entries, now: now).sorted { $0.bytes > $1.bytes }
 
         func collect(_ node: TreeNode, depth: Int, into out: inout [TreeNode]) {
             if depth >= 4 || node.children.isEmpty {

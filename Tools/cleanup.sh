@@ -230,16 +230,23 @@ while IFS="$(printf '\t')" read -r rel size mtime; do
     category="临时文件"; risk="safe"
 
   elif is_resource_pack_path "$lower"; then
-    if [ "$INCLUDE_MODERATE" = "1" ] && [ "$size" -ge "$MIN_BYTES" ]; then
-      case "$lower" in
-        */ips_download/*)
-          if [ "$age_hours" -ge 24 ]; then category="下载残留"; risk="moderate"; fi ;;
-        */qtsvfscache/*|*/com.tencent.smoba/http/*|*/com.tencent.smoba/escher/*)
-          category="游戏资源缓存"; risk="moderate" ;;
-        *)
-          if [ "$age_days" -ge 1 ]; then category="游戏资源包"; risk="moderate"; fi ;;
-      esac
-    fi
+    case "$lower" in
+      */qtsvfscache/*|*/com.tencent.smoba/http/*|*/com.tencent.smoba/escher/*)
+        if [ "$age_days" -ge 30 ]; then
+          category="旧资源缓存(30天+)"; risk="safe"
+        elif [ "$INCLUDE_MODERATE" = "1" ] && [ "$size" -ge "$MIN_BYTES" ]; then
+          category="较新资源缓存(可能仍在用)"; risk="moderate"
+        fi ;;
+      *)
+        if [ "$INCLUDE_MODERATE" = "1" ] && [ "$size" -ge "$MIN_BYTES" ]; then
+          case "$lower" in
+            */ips_download/*)
+              if [ "$age_hours" -ge 24 ]; then category="下载残留"; risk="moderate"; fi ;;
+            *)
+              if [ "$age_days" -ge 1 ]; then category="游戏资源包"; risk="moderate"; fi ;;
+          esac
+        fi ;;
+    esac
 
   elif [ "$age_days" -ge "$RECENT_DAYS" ]; then
     ver=$(extract_version "$rel")

@@ -51,6 +51,10 @@ struct CleanRules {
         ]
         /// 资源包至少生成多少天后才允许清理，避免删掉正在写入的分片
         var resourcePackageMinAgeDays: Int = 1
+        /// 资源缓存的新旧分档：超过多少天未修改视为「明显旧缓存」（低风险，默认勾选）
+        var cacheOldDays: Int = 30
+        /// 资源缓存的新旧分档：多少天内修改视为「近期活跃」（仅在全选时才会删除）
+        var cacheFreshDays: Int = 7
         /// 游戏资源缓存目录（QtsVFSCache 占容器 80%+；http / escher 为可重建缓存；小写、含前后斜杠匹配）
         /// 这些是资源拉取/解压后的本地缓存，游戏会按需重新下载或重建，不是账号/存档数据。
         var resourceCacheDirectories: [String] = [
@@ -221,8 +225,27 @@ struct CleanRules {
                 }
                 return make(.unknown, .doNotTouch, "近期才生成的资源包，暂不清理")
             case .vfsCache:
+                // 自动区分「旧缓存」与「当前在用」：旧赛季/旧版本目录、或 30 天以上未修改的算明显过期（默认勾选）；
+                // 7~30 天和 7 天内的归为中风险可选（默认不勾），让玩家自己决定是否用流量重下。
+                let (version, season) = extractVersion(from: path)
+                if let season, let latestSeason, season < latestSeason {
+                    return make(.resourceCache, .safe,
+                                "旧赛季 \(season) 的资源缓存（当前赛季 \(latestSeason)），默认可清理，需要时游戏会自动重新下载")
+                }
+                if let version, let latestVersion, versionIsOlder(version, than: latestVersion) {
+                    return make(.resourceCache, .safe,
+                                "旧资源版本 \(version) 的缓存（当前 \(latestVersion)），默认可清理，需要时游戏会自动重新下载")
+                }
+                if ageDays >= Double(config.cacheOldDays) {
+                    return make(.resourceCache, .safe,
+                                "超过 \(config.cacheOldDays) 天未修改的旧资源缓存（约 \(formatBytes(entry.size))，默认可清理；需要时游戏会自动重新下载）")
+                }
+                if ageDays >= Double(config.cacheFreshDays) {
+                    return make(.resourceCache, .moderate,
+                                "\(Int(ageDays)) 天未修改，可能仍在用；删除后首次进入对应内容会自动重新下载（约 \(formatBytes(entry.size))）")
+                }
                 return make(.resourceCache, .moderate,
-                            "游戏资源缓存（可重建 / 可重新下载），删除后首次进入对应内容时会自动重新下载（约 \(formatBytes(entry.size)) 流量）")
+                            "近 \(config.cacheFreshDays) 天仍有读写的活跃缓存，属于当前可能用到的资源；全选时才会删除（约 \(formatBytes(entry.size))）")
             case .downloadStaging:
                 if ageHours >= Double(config.staleDownloadHours) {
                     return make(.downloadResidue, .moderate,
