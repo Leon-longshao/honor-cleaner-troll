@@ -3,28 +3,46 @@
 <plist version="1.0">
 <dict>
 	<!--
-	  TrollStore 安装时会原样保留二进制里已存在的 entitlements（用 ldid -S 写入）。
-	  因此本文件必须在打包前写入主二进制，否则安装后 entitlements 为空、App 仍被关在沙盒里。
-	  以下组合参考 TrollStore 官方 README 的 Unsandboxing 章节。
+	  TrollStore 安装时会原样保留二进制里已存在的 entitlements（由 build_ipa.sh 用 ldid -S 写入）。
+	  仅告 no-sandbox 只能让本进程「脱沙盒」，要枚举 / 读取其他 App 的容器，
+	  还需容器存储与 MobileContainerManager 相关权限 + 根路径读写白名单。
+	  组合参考官方 README Undsandboxing 章节与可用的巨魔 GUI App（WCLab / TrollHelper / Filza）。
+	  注意：不要加 no-container / container-required=false（iOS 16 上可能启动即被杀），
+	        也不要加 skip-library-validation / dynamic-codesigning / cs.debugger（iOS 15 A12+ 禁用的三项）。
 	-->
-	<!-- 脱离沙盒：推荐 no-sandbox + platform-application -->
 	<key>platform-application</key>
 	<true/>
 	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
-	<!-- 兼容旧写法：彻底不创建容器 -->
-	<key>com.apple.private.security.no-container</key>
-	<true/>
-	<key>com.apple.private.security.container-required</key>
-	<false/>
-	<!-- 访问 App 数据容器（含其他 App 的 /var/mobile/Containers/Data/Application/<UUID>） -->
+	<!-- 访问 /var/mobile/Containers/Data/Application 与 Bundle/Application -->
 	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
+	<key>com.apple.private.security.storage.AppBundles</key>
+	<true/>
+	<key>com.apple.private.security.storage.MobileDocuments</key>
+	<true/>
+	<!-- 向 containermanagerd 查询其它 App 的容器 -->
+	<key>com.apple.private.security.container-manager</key>
+	<true/>
+	<key>com.apple.private.MobileContainerManager.allowed</key>
+	<true/>
+	<key>com.apple.private.MobileContainerManager.lookup</key>
+	<true/>
+	<key>com.apple.private.MobileContainerManager.otherIdLookup</key>
+	<true/>
+	<!-- 兜底：全盘绝对路径读写白名单 -->
+	<key>com.apple.security.exception.files.absolute-path.read-write</key>
+	<array>
+		<string>/</string>
+	</array>
+	<key>com.apple.private.vfs.open-by-id</key>
+	<true/>
+	<!-- 读取 LaunchServices 数据库（UUID ↔ bundle id 兜底） -->
+	<key>com.apple.private.coreservices.canmaplsdatabase</key>
+	<true/>
+	<key>com.apple.lsapplicationworkspace.rebuildappdatabases</key>
 	<true/>
 	<key>get-task-allow</key>
 	<true/>
-	<!--
-	  注意：不要加入 com.apple.private.skip-library-validation / dynamic-codesigning /
-	  com.apple.private.cs.debugger —— iOS 15 A12+ 上带这些权限的 App 启动即崩溃。
-	-->
 </dict>
 </plist>
