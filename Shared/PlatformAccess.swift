@@ -2,10 +2,12 @@
 //  PlatformAccess.swift
 //  HonorCleaner — 运行环境与权限能力自检（TrollStore / 越狱 root 共用）
 //
-//  背景：TrollStore 安装 App 时不会自动注入脱沙盒权限，
-//  它只会“保留”二进制里已经写好的 entitlements（由 ldid -S 写入）。
-//  因此本 App 必须带 platform-application + no-sandbox / no-container 等权限，
-//  安装后才能以 mobile (uid 501) 身份读写其他 App 的数据容器。
+//  背景：TrollStore 安装 App 时不会自动注入权限，只会“保留”二进制里已经写好的 entitlements
+//  （由 build_ipa.sh 用 ldid -S 写入）。因此本 App 需要携带：
+//    platform-application + no-sandbox（脱沙盒）
+//    storage.AppDataContainers / storage.AppBundles（容器存储）
+//    security.container-manager / MobileContainerManager.allowed/lookup/otherIdLookup（容器查询）
+//    security.exception.files.absolute-path.read-write ["/"]（全盘读写白名单）
 //  本文件同时提供「实际列举目录」的能力判定，作为 entitlement 读取失败时的兜底。
 //
 
@@ -37,6 +39,7 @@ enum PlatformAccess {
     static func hasEntitlement(_ name: String) -> Bool {
         guard let value = rawEntitlement(name) else { return false }
         if let num = value as? NSNumber { return num.boolValue }
+        if let arr = value as? [Any] { return !arr.isEmpty }
         if let str = value as? String { return str == "true" || str == "1" }
         return false
     }
@@ -65,12 +68,25 @@ enum PlatformAccess {
         hasEntitlement("com.apple.private.security.storage.AppDataContainers")
     }
 
+    static var hasAppBundles: Bool {
+        hasEntitlement("com.apple.private.security.storage.AppBundles")
+    }
+
+    static var hasContainerManager: Bool {
+        hasEntitlement("com.apple.private.security.container-manager")
+            || hasEntitlement("com.apple.private.MobileContainerManager.allowed")
+    }
+
+    static var hasAbsolutePathWrite: Bool {
+        hasEntitlement("com.apple.security.exception.files.absolute-path.read-write")
+    }
+
     /// 满足 TrollStore README «Unsandboxing» 的任一条件即可脱沙盒
     static var hasUnsandboxedEntitlement: Bool {
         hasNoSandboxEntitlement || hasNoContainerEntitlement || containerNotRequired
     }
 
-    /// 具备访问其他 App 数据容器所需的完整权限（root 或已脱沙盒）
+    /// 具备访问其他 App 数据容器所需的核心权限（root 或已脱沙盒）
     static var hasElevatedAccess: Bool {
         isRoot || hasUnsandboxedEntitlement
     }
@@ -94,12 +110,15 @@ enum PlatformAccess {
 
     /// 供界面排查用的一行诊断
     static var entitlementDiagnostics: String {
-        let p = isPlatformApplication ? "✓" : "✗"
-        let s = hasNoSandboxEntitlement ? "✓" : "✗"
-        let c = hasNoContainerEntitlement ? "✓" : "✗"
-        let r = containerNotRequired ? "✓" : "✗"
-        let d = hasAppDataContainers ? "✓" : "✗"
-        return "platform-application \(p) · no-sandbox \(s) · no-container \(c) · container-required=false \(r) · AppDataContainers \(d)"
+        let items: [(String, Bool)] = [
+            ("platform-app", isPlatformApplication),
+            ("no-sandbox", hasNoSandboxEntitlement),
+            ("AppDataContainers", hasAppDataContainers),
+            ("AppBundles", hasAppBundles),
+            ("container-mgr", hasContainerManager),
+            ("abs-path-rw", hasAbsolutePathWrite)
+        ]
+        return items.map { "\($0.0) \($0.1 ? "✓" : "✗")" }.joined(separator: " · ")
     }
 
     static var environmentSummary: String {
@@ -107,13 +126,10 @@ enum PlatformAccess {
             return "越狱 root 环境（uid 0）· 具备完整容器读写权限"
         }
         if hasUnsandboxedEntitlement {
-            if isPlatformApplication {
-                return "TrollStore 环境（uid \(uid)）· 已注入 platform-application 与脱沙盒权限，可读写游戏容器"
-            }
-            return "TrollStore 环境（uid \(uid)）· 已具备脱沙盒权限，可读写游戏容器"
+            return "TrollStore 环境（uid \(uid)）· 已注入脱沙盒与容器访问权限，可读写游戏容器"
         }
         if isPlatformApplication {
-            return "已具备 platform-application（uid \(uid)）但缺少脱沙盒权限（no-sandbox / no-container）"
+            return "已具备 platform-application（uid \(uid)）但缺少脱沙盒权限（no-sandbox）"
         }
         return "普通沙盒环境（uid \(uid)）· 未检测到脱沙盒 entitlements，请安装带权限签名的 IPA"
     }
