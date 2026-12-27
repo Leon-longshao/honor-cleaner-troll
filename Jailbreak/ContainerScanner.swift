@@ -35,7 +35,7 @@ enum ContainerScanner {
             throw ContainerScannerError.unreadableContainer(root)
         }
 
-        guard let subpaths = fm.subpathsOfDirectory(atPath: root) else {
+        guard let subpaths = try? fm.subpathsOfDirectory(atPath: root) else {
             throw ContainerScannerError.unreadableContainer(root)
         }
         if subpaths.count > maxEntries {

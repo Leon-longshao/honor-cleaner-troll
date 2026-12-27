@@ -209,7 +209,7 @@ struct CleanRules {
                 recommendations[$0].entry.size >= 256 * 1024 &&
                 recommendations[$0].entry.fingerprint != nil
             },
-            key: { "\(recommendations[$0].entry.size)|\(recommendations[$0].entry.fingerprint!)" }
+            by: { "\(recommendations[$0].entry.size)|\(recommendations[$0].entry.fingerprint!)" }
         )
 
         for (_, indices) in groups where indices.count > 1 {
