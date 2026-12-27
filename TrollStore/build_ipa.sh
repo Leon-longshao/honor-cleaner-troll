@@ -61,9 +61,7 @@ ldid -S"$ENT_PLIST" "$APP/HonorCleaner"
 EMBEDDED_ENTS="$(ldid -e "$APP/HonorCleaner")"
 for key in platform-application com.apple.private.security.no-sandbox \
            com.apple.private.security.storage.AppDataContainers \
-           com.apple.private.security.storage.AppBundles \
-           com.apple.private.security.container-manager \
-           com.apple.security.exception.files.absolute-path.read-write; do
+           get-task-allow; do
   printf '%s' "$EMBEDDED_ENTS" | grep -q "$key" || {
     echo "entitlements 写入失败：二进制中缺少 $key" >&2
     exit 1
