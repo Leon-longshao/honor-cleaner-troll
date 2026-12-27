@@ -32,6 +32,8 @@ enum CleanCategory: String, Codable, CaseIterable, Sendable {
     case historicalVersion  // 旧版本 / 旧赛季资源目录
     case expiredResource    // 过期资源包（AssetBundle / 语音 / 图片等）
     case duplicate          // 内容重复的资源文件
+    case resourcePackage    // 游戏按需下载的资源包（QtsVFSFile/packages/*.db 等）
+    case downloadResidue    // 资源下载临时目录残留（ips_download 等）
     case protected          // 账号、存档、配置，永不删除
     case unknown            // 未识别，默认保留
 
@@ -42,6 +44,8 @@ enum CleanCategory: String, Codable, CaseIterable, Sendable {
         case .historicalVersion: return "旧赛季 / 旧版本资源"
         case .expiredResource:   return "过期资源包"
         case .duplicate:         return "重复资源"
+        case .resourcePackage:   return "游戏资源包"
+        case .downloadResidue:   return "下载残留"
         case .protected:         return "受保护数据"
         case .unknown:           return "未识别（保留）"
         }
@@ -91,6 +95,22 @@ struct ScanReport: Codable, Identifiable {
             result[rec.category, default: 0] += rec.entry.size
         }
         return result
+    }
+}
+
+extension ScanReport {
+    /// 按「目录前 4 层」聚合文件体积，用于回答「24GB 到底占在哪」
+    var directoryBreakdown: [(path: String, bytes: Int64)] {
+        var map: [String: Int64] = [:]
+        for entry in entries where !entry.isDirectory {
+            let comps = entry.relativePath.split(separator: "/").map(String.init)
+            guard comps.count > 1 else { continue }
+            let dirCount = max(comps.count - 1, 1)
+            let key = comps.prefix(min(4, dirCount)).joined(separator: "/")
+            map[key, default: 0] += entry.size
+        }
+        return map.map { (path: $0.key, bytes: $0.value) }
+            .sorted { $0.bytes > $1.bytes }
     }
 }
 
