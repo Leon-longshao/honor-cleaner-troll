@@ -22,6 +22,7 @@ struct HonorCleanerRootView: View {
     @State private var lastResult: CleanResult?
     @State private var showResult = false
     @State private var config = CleanRules.Configuration()
+    @State private var diagnostics: LocateDiagnostics?
 
     private var currentInstallation: GameInstallation? {
         installations.first { $0.bundleID == selectedBundleID } ?? installations.first
@@ -107,6 +108,29 @@ struct HonorCleanerRootView: View {
                         }
                     }
                     .listStyle(.plain)
+                } else if let diagnostics, installations.isEmpty {
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("未找到王者荣耀数据容器").font(.subheadline.bold())
+                        Text("下面是自动定位诊断（截图反馈即可进一步排查）：")
+                            .font(.caption).foregroundColor(.secondary)
+                        Text(diagnostics.summary)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            reloadInstallations()
+                        } label: {
+                            Label("重新检测", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding()
+                    .background(Color.secondary.opacity(0.08))
+                    .cornerRadius(10)
+                    .padding()
+                    Spacer()
                 } else {
                     Spacer()
                     Text("点击「扫描游戏目录」分析可清理资源。扫描过程只读，不会改动任何文件。")
@@ -242,15 +266,19 @@ struct HonorCleanerRootView: View {
     // MARK: - 操作
 
     private func reloadInstallations() {
+        let ids = config.bundleIDs
         DispatchQueue.global(qos: .userInitiated).async {
-            let found = AppLocator.find(bundleIDs: config.bundleIDs)
+            let located = AppLocator.locate(bundleIDs: ids)
             DispatchQueue.main.async {
-                self.installations = found
-                if self.selectedBundleID == nil { self.selectedBundleID = found.first?.bundleID }
-                if found.isEmpty {
+                self.installations = located.installations
+                self.diagnostics = located.diagnostics
+                if self.selectedBundleID == nil { self.selectedBundleID = located.installations.first?.bundleID }
+                if located.installations.isEmpty {
                     self.statusText = PlatformAccess.hasElevatedAccess
-                        ? "未找到王者荣耀数据容器（请确认已安装国服 / 体验服）"
+                        ? "未找到王者荣耀数据容器（请查看下方诊断）"
                         : "未找到王者荣耀数据容器：缺少脱沙盒权限，无法读取其它 App 容器"
+                } else {
+                    self.statusText = "已找到 \(located.installations.count) 个游戏容器，点击「扫描游戏目录」开始"
                 }
             }
         }
