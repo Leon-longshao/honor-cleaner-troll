@@ -16,8 +16,8 @@ options:
 settings:
   base:
     PRODUCT_BUNDLE_IDENTIFIER: com.honorcleaner.troll
-    MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "4"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_ENTITLEMENTS: HonorCleaner.entitlements
@@ -38,6 +38,7 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: Assets.xcassets
       - path: HonorCleanerTrollApp.swift
       - path: ../Shared
       - path: ../Jailbreak/AppLocator.swift
@@ -47,3 +48,4 @@ targets:
     settings:
       base:
         CODE_SIGN_ENTITLEMENTS: HonorCleaner.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
