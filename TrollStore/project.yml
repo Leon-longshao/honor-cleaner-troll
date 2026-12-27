@@ -2,7 +2,9 @@
 # 生成工程：xcodegen generate --spec project.yml
 # 也可不用 XcodeGen，直接在 Xcode 新建 iOS App 项目并加入下列 sources 文件。
 #
-# 关键点：CODE_SIGNING_ALLOWED = NO，由 TrollStore 在安装时重签并注入 entitlements。
+# 关键点：CODE_SIGNING_ALLOWED = NO 让 Xcode 产出未签名可执行文件（不需要开发者证书），
+# 随后 build_ipa.sh 用 `ldid -S HonorCleaner.entitlements` 把脱沙盒 entitlements 写进主二进制；
+# TrollStore 安装时会重签并原样保留这些 entitlements。
 
 name: HonorCleaner
 options:

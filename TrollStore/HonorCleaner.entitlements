@@ -2,17 +2,29 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- TrollStore 安装时由系统级信任链注入，允许访问其它 App 的数据容器 -->
+	<!--
+	  TrollStore 安装时会原样保留二进制里已存在的 entitlements（用 ldid -S 写入）。
+	  因此本文件必须在打包前写入主二进制，否则安装后 entitlements 为空、App 仍被关在沙盒里。
+	  以下组合参考 TrollStore 官方 README 的 Unsandboxing 章节。
+	-->
+	<!-- 脱离沙盒：推荐 no-sandbox + platform-application -->
 	<key>platform-application</key>
 	<true/>
-	<!-- 解除 App 沙盒容器限制：巨魔版能读写王者荣耀目录的关键 -->
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<!-- 兼容旧写法：彻底不创建容器 -->
 	<key>com.apple.private.security.no-container</key>
 	<true/>
-	<key>com.apple.private.skip-library-validation</key>
+	<key>com.apple.private.security.container-required</key>
+	<false/>
+	<!-- 访问 App 数据容器（含其他 App 的 /var/mobile/Containers/Data/Application/<UUID>） -->
+	<key>com.apple.private.security.storage.AppDataContainers</key>
 	<true/>
 	<key>get-task-allow</key>
 	<true/>
-	<key>task_for_pid-allow</key>
-	<true/>
+	<!--
+	  注意：不要加入 com.apple.private.skip-library-validation / dynamic-codesigning /
+	  com.apple.private.cs.debugger —— iOS 15 A12+ 上带这些权限的 App 启动即崩溃。
+	-->
 </dict>
 </plist>

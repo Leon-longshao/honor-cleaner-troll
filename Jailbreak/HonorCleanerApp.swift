@@ -39,7 +39,7 @@ struct HonorCleanerRootView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                let capable = PlatformAccess.isRoot || PlatformAccess.hasNoContainerEntitlement
+                let capable = PlatformAccess.hasElevatedAccess || !installations.isEmpty
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Image(systemName: capable ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
@@ -47,7 +47,10 @@ struct HonorCleanerRootView: View {
                         Text(PlatformAccess.environmentSummary).font(.footnote)
                     }
                     if !capable {
-                        Text("必须用 TrollStore 安装本 App（或越狱 root 运行）才能访问游戏数据容器。")
+                        Text("当前二进制未携带脱沙盒 entitlements；请安装用 ldid 写入 platform-application / no-sandbox 后重新打包的 IPA（TrollStore 安装时才会保留这些权限）。")
+                            .font(.caption2).foregroundColor(.secondary)
+                    } else if PlatformAccess.isPlatformApplication || PlatformAccess.hasUnsandboxedEntitlement {
+                        Text(PlatformAccess.entitlementDiagnostics)
                             .font(.caption2).foregroundColor(.secondary)
                     }
                 }
@@ -245,7 +248,9 @@ struct HonorCleanerRootView: View {
                 self.installations = found
                 if self.selectedBundleID == nil { self.selectedBundleID = found.first?.bundleID }
                 if found.isEmpty {
-                    self.statusText = "未找到王者荣耀数据容器（请确认游戏已安装且以 root 运行）"
+                    self.statusText = PlatformAccess.hasElevatedAccess
+                        ? "未找到王者荣耀数据容器（请确认已安装国服 / 体验服）"
+                        : "未找到王者荣耀数据容器：缺少脱沙盒权限，无法读取其它 App 容器"
                 }
             }
         }
@@ -255,7 +260,7 @@ struct HonorCleanerRootView: View {
         guard let install = currentInstallation else { return }
         let container = install.dataContainerURL
         guard PlatformAccess.canAccessContainer(container) else {
-            statusText = "无法读取游戏容器：请确认已用 TrollStore 安装（需 no-container 权限），或越狱 root 运行。"
+            statusText = "无法读取游戏容器：需脱沙盒权限（no-sandbox / no-container），请安装已写入 entitlements 的 IPA。"
             return
         }
         isBusy = true
