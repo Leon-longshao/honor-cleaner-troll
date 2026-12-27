@@ -18,7 +18,7 @@ set -euo pipefail
 REPO="${1:-honor-cleaner-troll}"
 : "${GITHUB_TOKEN:?请先设置 GITHUB_TOKEN 环境变量}"
 
-CURL_OPTS=(-sS -m 30)
+CURL_OPTS=(-sS -m 30 --retry 2 --retry-all-errors)
 if curl --help all 2>/dev/null | grep -q -- '--ssl-no-revoke'; then
   CURL_OPTS+=(--ssl-no-revoke)
 fi
