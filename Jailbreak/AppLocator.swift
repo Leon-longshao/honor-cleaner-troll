@@ -2,26 +2,30 @@
 //  AppLocator.swift
 //  HonorCleaner (TrollStore / Jailbreak 共用)
 //
-//  定位王者荣耀的 Bundle 容器与 Data 容器。
-//  方案（按可靠性依次兜底，全部只读、不调用任何可能触发崩溃的私有函数）：
-//    1) 遍历 /var/mobile/Containers/Data/Application/*，读取容器内
-//       .com.apple.mobile_container_manager.metadata.plist 的 MCMMetadataIdentifier；
-//    2) 读不到 metadata 时读取扩展属性 com.apple.containermanager.identifier；
-//    3) 仍读不到时，利用 Data 容器与 Bundle 容器共用同一 UUID 的规律，
-//       从 Bundle/Application/<UUID>/Payload/*.app/Info.plist 反查 bundle id；
-//    4) 全部未命中时，才用 LSApplicationWorkspace（每个 selector 都先 responds 检查）。
-//  同时产出 LocateDiagnostics，界面直接显示哪一步失败（权限 / 路径 / 匹配）。
+//  定位王者荣耀的 Bundle 容器与 Data 容器，并产出全部 App 目录用于手动兜底选择。
+//  容器路径（iOS 15/16）：
+//    Data:   /var/mobile/Containers/Data/Application/<UUID>
+//    Bundle: /var/containers/Bundle/Application/<UUID>/<App>.app
+//            （旧/兼容路径：/var/mobile/Containers/Bundle/Application/<UUID>/Payload/<App>.app）
+//  识别顺序：
+//    1) Data 容器 metadata plist 的 MCMMetadataIdentifier
+//    2) xattr com.apple.containermanager.identifier
+//    3) Data / Bundle 共用同一 UUID，从 Bundle 容器反查 bundle id
+//    4) 仍为空时才用 LSApplicationWorkspace（每个 selector 均先 responds 检查）
+//  自动匹配：精确包名、sgame/tmgp.s 模糊包名、以及 Info.plist 显示名包含「王者荣耀 / Honor of Kings」
 //
 
 import Foundation
 import Darwin
 
-struct GameInstallation {
+struct GameInstallation: Identifiable {
     let bundleID: String
     let displayName: String
     let appVersion: String
     let bundleContainerURL: URL
     let dataContainerURL: URL
+
+    var id: String { bundleID + "|" + dataContainerURL.path }
 }
 
 /// 容器定位过程的诊断信息，用于直接在界面排查「找不到容器」的原因
@@ -33,6 +37,7 @@ struct LocateDiagnostics {
     var xattrHitCount = 0
     var uuidHitCount = 0
     var discoveredBundleIDs: [String] = []
+    var namedCount = 0
     var workspaceStatus = "未执行"
     var matched: [String] = []
 
@@ -40,7 +45,7 @@ struct LocateDiagnostics {
         var lines: [String] = []
         lines.append("Data 目录：\(dataDirStatus)")
         lines.append("Bundle 目录：\(bundleDirStatus)")
-        lines.append("识别命中：metadata \(metadataHitCount) 个 · xattr \(xattrHitCount) 个 · UUID 反查 \(uuidHitCount) 个")
+        lines.append("识别命中：metadata \(metadataHitCount) 个 · xattr \(xattrHitCount) 个 · UUID 反查 \(uuidHitCount) 个 · 带应用名 \(namedCount) 个")
         if !discoveredBundleIDs.isEmpty {
             let shown = discoveredBundleIDs.prefix(10).joined(separator: ", ")
             let more = discoveredBundleIDs.count > 10 ? " …共 \(discoveredBundleIDs.count) 个" : ""
@@ -58,15 +63,17 @@ enum AppLocator {
 
     static let metadataFileName = ".com.apple.mobile_container_manager.metadata.plist"
     static let xattrIdentifierName = "com.apple.containermanager.identifier"
-    static let containersRoot = URL(fileURLWithPath: "/var/mobile/Containers")
+    static let dataRoot = URL(fileURLWithPath: "/var/mobile/Containers/Data/Application")
+    static let bundleRoots = [
+        URL(fileURLWithPath: "/var/containers/Bundle/Application"),
+        URL(fileURLWithPath: "/var/mobile/Containers/Bundle/Application")
+    ]
     /// 模糊匹配关键词：覆盖国服 / 体验服 / 国际服等 sgame 系包名
-    static let fuzzyKeywords = ["sgame", "tmgp.s"]
+    static let fuzzyKeywords = ["sgame", "tmgp.s", "honor of kings", "hok"]
 
-    /// 查找王者荣耀（精确 bundle id + sgame 模糊匹配），带诊断信息
-    static func locate(bundleIDs: [String]) -> (installations: [GameInstallation], diagnostics: LocateDiagnostics) {
+    /// 查找王者荣耀（包名 + 显示名匹配），同时返回全部 App 目录与诊断信息
+    static func locate(bundleIDs: [String]) -> (installations: [GameInstallation], catalog: [GameInstallation], diagnostics: LocateDiagnostics) {
         var diag = LocateDiagnostics()
-        let dataRoot = containersRoot.appendingPathComponent("Data/Application")
-        let bundleRoot = containersRoot.appendingPathComponent("Bundle/Application")
 
         // 1) 列举数据容器目录
         let dataEntries: [URL]
@@ -79,33 +86,36 @@ enum AppLocator {
             diag.dataDirStatus = "读取失败：\(msg)"
         }
 
-        // 2) 扫描应用包目录，建立 bundleID -> 容器/名称/版本，同时建立 UUID -> bundleID
+        // 2) 扫描 Bundle 容器，建立 bundleID -> (容器, 显示名, 版本) 以及 UUID -> bundleID
         var bundleInfoByID: [String: (container: URL, name: String, version: String)] = [:]
         var bundleIDByUUID: [String: String] = [:]
-        switch listDirectory(bundleRoot) {
-        case .success(let containers):
-            diag.bundleDirStatus = "\(containers.count) 项"
-            for container in containers {
-                let payload = container.appendingPathComponent("Payload")
-                guard let apps = try? FileManager.default.contentsOfDirectory(
-                    at: payload,
-                    includingPropertiesForKeys: nil,
-                    options: []
-                ) else { continue }
-                for app in apps where app.pathExtension == "app" {
-                    let infoURL = app.appendingPathComponent("Info.plist")
-                    guard let dict = readPlist(infoURL),
-                          let bid = dict["CFBundleIdentifier"] as? String else { continue }
-                    let name = (dict["CFBundleDisplayName"] as? String)
-                        ?? (dict["CFBundleName"] as? String)
-                        ?? bid
-                    let version = (dict["CFBundleShortVersionString"] as? String) ?? "未知"
-                    bundleInfoByID[bid] = (container, name, version)
-                    bundleIDByUUID[container.lastPathComponent] = bid
+        var bundleErrors: [String] = []
+        var bundleOK = false
+        for root in bundleRoots {
+            switch listDirectory(root) {
+            case .success(let containers):
+                bundleOK = true
+                for container in containers {
+                    for app in appsInside(container) {
+                        let infoURL = app.appendingPathComponent("Info.plist")
+                        guard let dict = readPlist(infoURL),
+                              let bid = dict["CFBundleIdentifier"] as? String else { continue }
+                        let name = (dict["CFBundleDisplayName"] as? String)
+                            ?? (dict["CFBundleName"] as? String)
+                            ?? bid
+                        let version = (dict["CFBundleShortVersionString"] as? String) ?? "未知"
+                        bundleInfoByID[bid] = (container, name, version)
+                        bundleIDByUUID[container.lastPathComponent] = bid
+                    }
                 }
+            case .failure(let msg):
+                bundleErrors.append("\(root.path)：\(msg)")
             }
-        case .failure(let msg):
-            diag.bundleDirStatus = "读取失败：\(msg)"
+        }
+        if bundleOK {
+            diag.bundleDirStatus = "\(bundleIDByUUID.count) 个包"
+        } else {
+            diag.bundleDirStatus = "读取失败：" + bundleErrors.joined(separator: "；")
         }
 
         // 3) Data 容器 UUID -> bundleID
@@ -129,17 +139,14 @@ enum AppLocator {
             }
         }
         diag.discoveredBundleIDs = dataByID.keys.sorted()
+        diag.namedCount = dataByID.keys.filter { bundleInfoByID[$0] != nil }.count
 
-        func isWanted(_ bid: String) -> Bool {
-            if bundleIDs.contains(bid) { return true }
-            let lower = bid.lowercased()
-            return fuzzyKeywords.contains { lower.contains($0) }
-        }
-
-        var results: [GameInstallation] = []
-        for (bid, dataURL) in dataByID where isWanted(bid) {
+        // 构造全部 App 目录（用于自动匹配 + 界面手动选择兜底）
+        var catalog: [GameInstallation] = []
+        catalog.reserveCapacity(dataByID.count)
+        for (bid, dataURL) in dataByID {
             let info = bundleInfoByID[bid]
-            results.append(GameInstallation(
+            catalog.append(GameInstallation(
                 bundleID: bid,
                 displayName: info?.name ?? bid,
                 appVersion: info?.version ?? "未知",
@@ -147,7 +154,20 @@ enum AppLocator {
                 dataContainerURL: dataURL
             ))
         }
-        results.sort { $0.bundleID < $1.bundleID }
+        catalog.sort { ($0.displayName.lowercased(), $0.bundleID) < ($1.displayName.lowercased(), $1.bundleID) }
+
+        func isWanted(_ bid: String) -> Bool {
+            if bundleIDs.contains(bid) { return true }
+            let lower = bid.lowercased()
+            if fuzzyKeywords.contains(where: { lower.contains($0) }) { return true }
+            if let name = bundleInfoByID[bid]?.name {
+                let n = name.lowercased()
+                if n.contains("王者荣耀") || n.contains("honor of kings") { return true }
+            }
+            return false
+        }
+
+        var results = catalog.filter { isWanted($0.bundleID) }
 
         // 4) 兜底：LaunchServices（仅在前面完全没找到时尝试，所有调用均先 responds 检查）
         if results.isEmpty {
@@ -155,10 +175,28 @@ enum AppLocator {
         }
 
         diag.matched = results.map { "\($0.bundleID) → \($0.dataContainerURL.lastPathComponent)" }
-        return (results, diag)
+        return (results, catalog, diag)
     }
 
-    /// 简化接口：只返回结果
+    /// 列出某个 Bundle 容器内的 .app（兼容 <App>.app 与 Payload/<App>.app 两种布局）
+    private static func appsInside(_ container: URL) -> [URL] {
+        var apps: [URL] = []
+        let fm = FileManager.default
+        if let items = try? fm.contentsOfDirectory(at: container, includingPropertiesForKeys: nil, options: []) {
+            for item in items where item.pathExtension == "app" {
+                apps.append(item)
+            }
+        }
+        let payload = container.appendingPathComponent("Payload")
+        if let payloadApps = try? fm.contentsOfDirectory(at: payload, includingPropertiesForKeys: nil, options: []) {
+            for item in payloadApps where item.pathExtension == "app" {
+                apps.append(item)
+            }
+        }
+        return apps
+    }
+
+    /// 简化接口：只返回自动匹配结果（越狱等其他调用方使用）
     static func find(bundleIDs: [String]) -> [GameInstallation] {
         locate(bundleIDs: bundleIDs).installations
     }
