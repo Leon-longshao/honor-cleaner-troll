@@ -23,6 +23,8 @@ struct HonorCleanerRootView: View {
     @State private var showResult = false
     @State private var config = CleanRules.Configuration()
     @State private var diagnostics: LocateDiagnostics?
+    @State private var catalog: [GameInstallation] = []
+    @State private var showPicker = false
 
     private var currentInstallation: GameInstallation? {
         installations.first { $0.bundleID == selectedBundleID } ?? installations.first
@@ -125,6 +127,13 @@ struct HonorCleanerRootView: View {
                             Label("重新检测", systemImage: "arrow.clockwise")
                         }
                         .buttonStyle(.bordered)
+                        Button {
+                            showPicker = true
+                        } label: {
+                            Label("手动选择游戏容器（共 \(catalog.count) 个 App）", systemImage: "list.bullet")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(catalog.isEmpty)
                     }
                     .padding()
                     .background(Color.secondary.opacity(0.08))
@@ -155,6 +164,15 @@ struct HonorCleanerRootView: View {
             } message: {
                 if let result = lastResult {
                     Text("已处理 \(result.deletedPaths.count) 个文件，释放 \(formatBytes(result.deletedBytes))。失败 \(result.failedPaths.count) 项，跳过受保护 \(result.skippedProtected) 项。")
+                }
+            }
+            .sheet(isPresented: $showPicker) {
+                ContainerPickerView(apps: catalog) { picked in
+                    installations = [picked]
+                    selectedBundleID = picked.bundleID
+                    report = nil
+                    selectedPaths = []
+                    statusText = "已手动选择 \(picked.displayName)（\(picked.bundleID)），点击「扫描游戏目录」开始"
                 }
             }
         }
@@ -271,6 +289,7 @@ struct HonorCleanerRootView: View {
             let located = AppLocator.locate(bundleIDs: ids)
             DispatchQueue.main.async {
                 self.installations = located.installations
+                self.catalog = located.catalog
                 self.diagnostics = located.diagnostics
                 if self.selectedBundleID == nil { self.selectedBundleID = located.installations.first?.bundleID }
                 if located.installations.isEmpty {
@@ -389,6 +408,53 @@ private struct SearchBar: View {
                 .textFieldStyle(.roundedBorder)
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
+        }
+    }
+}
+
+/// 手动兜底：列出设备上全部 App 的数据容器，用户可按名称/Bundle ID 搜索并选择
+private struct ContainerPickerView: View {
+    let apps: [GameInstallation]
+    let onPick: (GameInstallation) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var filtered: [GameInstallation] {
+        guard !query.isEmpty else { return apps }
+        let q = query.lowercased()
+        return apps.filter {
+            $0.bundleID.lowercased().contains(q) || $0.displayName.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                    TextField("搜索应用名 / Bundle ID", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                }
+                .padding()
+                List(filtered) { app in
+                    Button {
+                        onPick(app)
+                        dismiss()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.displayName).font(.subheadline)
+                            Text("\(app.bundleID) · v\(app.appVersion)").font(.caption2).foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listStyle(.plain)
+            }
+            .navigationTitle("选择游戏容器")
+            .navigationBarItems(leading: Button("取消") { dismiss() })
         }
     }
 }
