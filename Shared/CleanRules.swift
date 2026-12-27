@@ -13,10 +13,11 @@ import Foundation
 struct CleanRules {
 
     struct Configuration {
-        /// 目标 App 的 Bundle ID（王者荣耀：国服 / 体验服 / 国际服；另外 AppLocator 还会用 sgame 模糊匹配兜底）
+        /// 目标 App 的 Bundle ID（王者荣耀：国服 / 体验服 / 轻量版 smoba / 国际服；另外 AppLocator 还会用应用名与 sgame 模糊匹配兜底）
         var bundleIDs: [String] = [
             "com.tencent.tmgp.sgame",
             "com.tencent.tmgp.sgamece",
+            "com.tencent.smoba",
             "com.levelinfinite.sgameGlobal"
         ]
 
@@ -37,10 +38,46 @@ struct CleanRules {
         ]
         /// 历史版本残留的目录名关键词
         var versionDirectoryKeywords: [String] = ["res", "resource", "resources", "assets", "bundle", "bundles", "hotfix", "patch", "ab", "version", "ver", "v", "season", "赛季"]
+
+        /// 游戏按需下载的资源包目录（小写、含前后斜杠匹配；QtsVFSFile/packages 为王者荣耀的分包资源库，
+        /// 只匹配 packages 子目录，QtsVFSFile 根部的索引文件仍受 Application Support 前缀保护）
+        var resourcePackageDirectories: [String] = [
+            "/qtsvfsfile/packages/", "/qtsresource/packages/", "/resvfs/packages/"
+        ]
+        /// 资源包内允许清理的扩展名（资源包本身以 .db 分片存储，属于可重新下载数据）
+        var resourcePackageExtensions: Set<String> = [
+            "db", "db_shm", "db_wal", "dat", "bin", "pak", "ab", "bytes",
+            "zip", "7z", "res", "assetbundle", "bundle"
+        ]
+        /// 资源包至少生成多少天后才允许清理，避免删掉正在写入的分片
+        var resourcePackageMinAgeDays: Int = 1
+        /// 下载临时目录（ips_download 等）残留超过多少小时才清理
+        var staleDownloadHours: Int = 24
+        /// 下载残留目录关键词（小写、含前后斜杠匹配）
+        var downloadStagingDirectories: [String] = ["/ips_download/", "/download_temp/", "/downloadtemp/"]
         /// 用户自定义的保护路径前缀（相对容器）
         var additionalProtectedPrefixes: [String] = []
 
         init() {}
+    }
+
+    /// 命中游戏资源包 / 下载残留目录时的类型
+    enum ResourceKind {
+        case vfsPackage      // 按需下载的资源分包（QtsVFSFile/packages/.../*.db）
+        case downloadStaging // 下载临时目录（ips_download/...）
+    }
+
+    /// 识别「游戏资源包 / 下载残留」路径；这类路径虽位于 Library/Application Support 下，
+    /// 但属于可重新下载的资源数据（不是账号/存档/配置），允许在用户显式勾选后清理。
+    static func resourceKind(relativePath: String, config: Configuration = Configuration()) -> ResourceKind? {
+        let padded = "/" + relativePath.lowercased()
+        for dir in config.downloadStagingDirectories where padded.contains(dir) {
+            return .downloadStaging
+        }
+        for dir in config.resourcePackageDirectories where padded.contains(dir) {
+            return .vfsPackage
+        }
+        return nil
     }
 
     // MARK: - 受保护路径（永不删除）
@@ -49,8 +86,10 @@ struct CleanRules {
     static func isProtected(relativePath: String, config: Configuration) -> Bool {
         let path = relativePath.lowercased()
         let components = path.split(separator: "/").map(String.init)
+        let resourceKind = self.resourceKind(relativePath: relativePath, config: config)
 
-        // 1) 系统与偏好设置目录
+        // 1) 系统与偏好设置目录（唯一的例外：Application Support 下的游戏资源包/下载残留，
+        //    它们是可重新下载的资源数据，不是账号存档；仍需通过下方 token 与扩展名校验）
         let protectedPrefixes = [
             "library/preferences/",
             "library/application support/",
@@ -58,6 +97,7 @@ struct CleanRules {
             "library/state restoration/"
         ]
         for prefix in protectedPrefixes where path.hasPrefix(prefix) {
+            if prefix == "library/application support/", resourceKind != nil { continue }
             return true
         }
         for prefix in config.additionalProtectedPrefixes where path.hasPrefix(prefix.lowercased()) {
@@ -76,11 +116,14 @@ struct CleanRules {
             }
         }
 
-        // 3) 数据库 / 配置文件扩展名
+        // 3) 数据库 / 配置文件扩展名（资源包分片 .db 例外，见 config.resourcePackageExtensions）
         let last = components.last ?? ""
         let ext = (last as NSString).pathExtension.lowercased()
         if ["db", "db_shm", "db_wal", "sqlite", "sqlite3", "plist", "key", "keystore", "json", "xml", "txt"].contains(ext) {
-            return true
+            var allowed = false
+            if case .vfsPackage? = resourceKind, config.resourcePackageExtensions.contains(ext) { allowed = true }
+            if case .downloadStaging? = resourceKind, !["plist", "key", "keystore", "json", "xml"].contains(ext) { allowed = true }
+            if !allowed { return true }
         }
 
         // 4) Documents 根目录下的文件一律视为重要数据（游戏存档常直接放这里）
@@ -154,6 +197,24 @@ struct CleanRules {
         // 目录本身不直接删除，只统计其下文件；目录清理由扫描器按路径前缀处理
         if entry.isDirectory {
             return make(.unknown, .doNotTouch, "目录条目（仅统计，不直接删除）")
+        }
+
+        // 0) 游戏按需下载的资源包 / 下载残留（占用大头，默认不勾选，需用户显式选中）
+        if let kind = resourceKind(relativePath: path, config: config) {
+            switch kind {
+            case .vfsPackage:
+                if ageDays >= Double(config.resourcePackageMinAgeDays) {
+                    return make(.resourcePackage, .moderate,
+                                "已下载的资源包分片，删除后进入对应英雄/皮肤/玩法时游戏会自动重新下载（约 \(formatBytes(entry.size)) 流量）")
+                }
+                return make(.unknown, .doNotTouch, "近期才生成的资源包，暂不清理")
+            case .downloadStaging:
+                if ageHours >= Double(config.staleDownloadHours) {
+                    return make(.downloadResidue, .moderate,
+                                "下载临时目录残留超过 \(config.staleDownloadHours) 小时，删除后如有需要会重新下载")
+                }
+                return make(.unknown, .doNotTouch, "下载临时目录近期仍有写入，暂不清理")
+            }
         }
 
         // 1) tmp 临时文件
