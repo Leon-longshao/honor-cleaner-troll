@@ -19,8 +19,18 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
-      - name: Install XcodeGen and ldid
-        run: brew install xcodegen ldid
+      - name: Install XcodeGen and ldid (prebuilt binaries)
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q -o /tmp/xcodegen.zip -d /tmp
+          sudo cp -r /tmp/xcodegen/share /usr/local/
+          sudo cp -r /tmp/xcodegen/bin /usr/local/
+          ARCH=$(uname -m)
+          if [ "$ARCH" = "arm64" ]; then LDID=ldid_macosx_arm64; else LDID=ldid_macosx_x86_64; fi
+          curl -fsSL -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/$LDID"
+          sudo install -m 755 /tmp/ldid /usr/local/bin/ldid
+          xcodegen --version
+          ldid -h 2>&1 | head -n 3 || true
 
       - name: Build IPA
         run: bash TrollStore/build_ipa.sh
