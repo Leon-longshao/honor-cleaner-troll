@@ -9,7 +9,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Apple Silicon 池排队严重时使用 Intel 池（同样可交叉编译 arm64 iPhoneOS 目标）
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - name: Checkout
