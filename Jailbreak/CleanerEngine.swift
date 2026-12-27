@@ -144,6 +144,52 @@ enum CleanerEngine {
         }
     }
 
+    /// 把隔离区里的全部文件恢复到原位置（回滚隔离删除）
+    @discardableResult
+    static func restoreAll(for containerURL: URL) -> CleanResult {
+        let start = Date()
+        let trash = quarantineURL(for: containerURL)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: trash.path) else {
+            return CleanResult(deletedPaths: [], deletedBytes: 0, failedPaths: [:], skippedProtected: 0, elapsedSeconds: 0)
+        }
+        guard let subpaths = try? fm.subpathsOfDirectory(atPath: trash.path) else {
+            return CleanResult(deletedPaths: [], deletedBytes: 0,
+                               failedPaths: ["<隔离区>": "无法读取隔离区目录"],
+                               skippedProtected: 0, elapsedSeconds: Date().timeIntervalSince(start))
+        }
+        var restored: [String] = []
+        var bytes: Int64 = 0
+        var failed: [String: String] = [:]
+
+        for rel in subpaths.sorted(by: { $0.count > $1.count }) {
+            let source = trash.appendingPathComponent(rel)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: source.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+            let destination = containerURL.appendingPathComponent(rel)
+            do {
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: destination.path) {
+                    try fm.removeItem(at: destination)
+                }
+                let attrs = try? fm.attributesOfItem(atPath: source.path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                try fm.moveItem(at: source, to: destination)
+                restored.append(rel)
+                bytes += size
+            } catch {
+                failed[rel] = error.localizedDescription
+            }
+        }
+
+        // 全部恢复成功才移除隔离区目录；有失败则保留，便于重试
+        if failed.isEmpty {
+            try? fm.removeItem(at: trash)
+        }
+        return CleanResult(deletedPaths: restored, deletedBytes: bytes, failedPaths: failed,
+                           skippedProtected: 0, elapsedSeconds: Date().timeIntervalSince(start))
+    }
+
     /// 从隔离区恢复单个文件
     static func restore(relativePath: String, containerURL: URL) throws {
         guard validate(relativePath: relativePath, containerURL: containerURL, config: CleanRules.Configuration()) else {

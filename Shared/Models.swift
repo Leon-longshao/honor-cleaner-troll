@@ -33,6 +33,7 @@ enum CleanCategory: String, Codable, CaseIterable, Sendable {
     case expiredResource    // 过期资源包（AssetBundle / 语音 / 图片等）
     case duplicate          // 内容重复的资源文件
     case resourcePackage    // 游戏按需下载的资源包（QtsVFSFile/packages/*.db 等）
+    case resourceCache      // 游戏资源缓存（QtsVFSCache / http / escher 等可重建缓存）
     case downloadResidue    // 资源下载临时目录残留（ips_download 等）
     case protected          // 账号、存档、配置，永不删除
     case unknown            // 未识别，默认保留
@@ -45,6 +46,7 @@ enum CleanCategory: String, Codable, CaseIterable, Sendable {
         case .expiredResource:   return "过期资源包"
         case .duplicate:         return "重复资源"
         case .resourcePackage:   return "游戏资源包"
+        case .resourceCache:     return "游戏资源缓存"
         case .downloadResidue:   return "下载残留"
         case .protected:         return "受保护数据"
         case .unknown:           return "未识别（保留）"

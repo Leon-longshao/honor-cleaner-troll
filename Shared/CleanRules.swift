@@ -51,6 +51,13 @@ struct CleanRules {
         ]
         /// 资源包至少生成多少天后才允许清理，避免删掉正在写入的分片
         var resourcePackageMinAgeDays: Int = 1
+        /// 游戏资源缓存目录（QtsVFSCache 占容器 80%+；http / escher 为可重建缓存；小写、含前后斜杠匹配）
+        /// 这些是资源拉取/解压后的本地缓存，游戏会按需重新下载或重建，不是账号/存档数据。
+        var resourceCacheDirectories: [String] = [
+            "/qtsvfscache/",
+            "/com.tencent.smoba/http/",
+            "/com.tencent.smoba/escher/"
+        ]
         /// 下载临时目录（ips_download 等）残留超过多少小时才清理
         var staleDownloadHours: Int = 24
         /// 下载残留目录关键词（小写、含前后斜杠匹配）
@@ -64,6 +71,7 @@ struct CleanRules {
     /// 命中游戏资源包 / 下载残留目录时的类型
     enum ResourceKind {
         case vfsPackage      // 按需下载的资源分包（QtsVFSFile/packages/.../*.db）
+        case vfsCache        // 资源缓存（QtsVFSCache / http / escher）
         case downloadStaging // 下载临时目录（ips_download/...）
     }
 
@@ -76,6 +84,9 @@ struct CleanRules {
         }
         for dir in config.resourcePackageDirectories where padded.contains(dir) {
             return .vfsPackage
+        }
+        for dir in config.resourceCacheDirectories where padded.contains(dir) {
+            return .vfsCache
         }
         return nil
     }
@@ -122,6 +133,7 @@ struct CleanRules {
         if ["db", "db_shm", "db_wal", "sqlite", "sqlite3", "plist", "key", "keystore", "json", "xml", "txt"].contains(ext) {
             var allowed = false
             if case .vfsPackage? = resourceKind, config.resourcePackageExtensions.contains(ext) { allowed = true }
+            if case .vfsCache? = resourceKind, !["plist", "sqlite", "sqlite3", "json", "xml", "txt", "key", "keystore"].contains(ext) { allowed = true }
             if case .downloadStaging? = resourceKind, !["plist", "key", "keystore", "json", "xml"].contains(ext) { allowed = true }
             if !allowed { return true }
         }
@@ -208,6 +220,9 @@ struct CleanRules {
                                 "已下载的资源包分片，删除后进入对应英雄/皮肤/玩法时游戏会自动重新下载（约 \(formatBytes(entry.size)) 流量）")
                 }
                 return make(.unknown, .doNotTouch, "近期才生成的资源包，暂不清理")
+            case .vfsCache:
+                return make(.resourceCache, .moderate,
+                            "游戏资源缓存（可重建 / 可重新下载），删除后首次进入对应内容时会自动重新下载（约 \(formatBytes(entry.size)) 流量）")
             case .downloadStaging:
                 if ageHours >= Double(config.staleDownloadHours) {
                     return make(.downloadResidue, .moderate,

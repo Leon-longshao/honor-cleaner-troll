@@ -116,6 +116,7 @@ locate_container() {
 is_resource_pack_path() {
   case "$1" in
     */qtsvfsfile/packages/*|*/qtsresource/packages/*|*/resvfs/packages/*) return 0 ;;
+    */qtsvfscache/*|*/com.tencent.smoba/http/*|*/com.tencent.smoba/escher/*) return 0 ;;
     */ips_download/*) return 0 ;;
   esac
   return 1
@@ -233,6 +234,8 @@ while IFS="$(printf '\t')" read -r rel size mtime; do
       case "$lower" in
         */ips_download/*)
           if [ "$age_hours" -ge 24 ]; then category="下载残留"; risk="moderate"; fi ;;
+        */qtsvfscache/*|*/com.tencent.smoba/http/*|*/com.tencent.smoba/escher/*)
+          category="游戏资源缓存"; risk="moderate" ;;
         *)
           if [ "$age_days" -ge 1 ]; then category="游戏资源包"; risk="moderate"; fi ;;
       esac

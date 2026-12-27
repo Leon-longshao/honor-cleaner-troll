@@ -153,7 +153,12 @@ struct HonorCleanerRootView: View {
                 }
             }
             .navigationTitle("王者荣耀资源清理")
-            .navigationBarItems(trailing: Button("清空隔离区") { purgeTrash() }.disabled(isBusy))
+            .navigationBarItems(trailing: Menu {
+                Button("恢复隔离区（回滚）") { restoreTrash() }
+                Button("清空隔离区（释放空间）", role: .destructive) { purgeTrash() }
+            } label: {
+                Text("隔离区")
+            }.disabled(isBusy))
             .onAppear { reloadInstallations() }
             .alert("确认清理", isPresented: $showConfirm) {
                 Button("取消", role: .cancel) {}
@@ -163,7 +168,7 @@ struct HonorCleanerRootView: View {
                     let moderateCount = report.recommendations.filter {
                         selectedPaths.contains($0.entry.relativePath) && $0.risk == .moderate
                     }.count
-                    Text("将按「\(mode.rawValue)」处理 \(selectedPaths.count) 个文件，预计释放 \(formatBytes(selectedBytes(report: report)))。账号与存档数据已自动排除。" + (moderateCount > 0 ? "\n其中 \(moderateCount) 项为中风险资源包：删除后进入对应英雄/皮肤/玩法时会自动重新下载（消耗等量流量）。建议先用「隔离删除」，确认游戏正常后再清空隔离区。" : ""))
+                    Text("将按「\(mode.rawValue)」处理 \(selectedPaths.count) 个文件，预计释放 \(formatBytes(selectedBytes(report: report)))。账号与存档数据已自动排除。" + (moderateCount > 0 ? "\n其中 \(moderateCount) 项为中风险项（游戏资源包 / 游戏资源缓存）：删除后进入对应英雄、皮肤、玩法或重新启动游戏时会自动重新下载（消耗等量流量）。强烈建议用「隔离删除」，确认游戏能正常重下后再清空隔离区。" : ""))
                 }
             }
             .alert("清理完成", isPresented: $showResult) {
@@ -403,6 +408,21 @@ struct HonorCleanerRootView: View {
             }
         }
     }
+
+    private func restoreTrash() {
+        guard let install = currentInstallation else { return }
+        isBusy = true
+        statusText = "正在恢复隔离区文件…"
+        let container = install.dataContainerURL
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = CleanerEngine.restoreAll(for: container)
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.statusText = "已从隔离区恢复 \(result.deletedPaths.count) 个文件（\(formatBytes(result.deletedBytes))），失败 \(result.failedPaths.count) 项"
+                if self.report != nil { self.startScan() }
+            }
+        }
+    }
 }
 
 // MARK: - 小型 UI 组件
@@ -433,45 +453,162 @@ private struct SearchBar: View {
     }
 }
 
-/// 空间占用分布：按前 4 层目录聚合，回答「几十 GB 到底占在哪」
+/// 空间占用分布：按目录树展示，可点开逐级下钻，回答「几十 GB 到底占在哪」
 private struct DirectoryBreakdownView: View {
     let report: ScanReport
     @Environment(\.dismiss) private var dismiss
+    @State private var expanded: Set<String> = []
 
-    struct DirUsage: Identifiable {
-        let id: String
+    struct DirNode: Identifiable {
+        let id: String       // 目录完整相对路径
+        let name: String     // 目录名
         let bytes: Int64
+        let children: [DirNode]
+    }
+
+    struct FlatRow: Identifiable {
+        let node: DirNode
+        let depth: Int
+        var id: String { "\(depth)|\(node.id)" }
     }
 
     var body: some View {
-        let rows = report.directoryBreakdown.prefix(40).map { DirUsage(id: $0.path, bytes: $0.bytes) }
+        let roots = Array(Self.topLevelNodes(entries: report.entries).prefix(40))
+        let rows = flatten(roots)
         let total = max(report.totalBytes, 1)
         NavigationView {
             List {
                 Section {
                     ForEach(rows) { row in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(formatBytes(row.bytes)).font(.caption.bold())
-                                Spacer()
-                                Text(String(format: "%.1f%%", Double(row.bytes) / Double(total) * 100))
-                                    .font(.caption2).foregroundColor(.secondary)
-                            }
-                            ProgressView(value: Double(row.bytes) / Double(total))
-                            Text(row.id).font(.caption2).foregroundColor(.secondary).lineLimit(2)
-                        }
-                        .padding(.vertical, 2)
+                        rowView(row, total: total)
                     }
                 } header: {
                     Text("合计 \(formatBytes(report.totalBytes)) · \(report.entries.filter { !$0.isDirectory }.count) 个文件")
                 } footer: {
-                    Text("路径按「前 4 层目录」聚合。QtsVFSFile 是游戏按需下载的资源包库（每个 *.db 是一个分包），主界面筛选「游戏资源包」可逐项查看。")
+                    Text("点目录可逐级展开查看下一层。QtsVFSCache 是游戏资源缓存（占容器 80%+ 的大头），QtsVFSFile/packages 是按需下载的分包库；回到主界面可点「全选可清理」，或按「游戏资源包 / 游戏资源缓存」筛选后逐项勾选。")
                 }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("空间占用分布")
             .navigationBarItems(trailing: Button("关闭") { dismiss() })
         }
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: FlatRow, total: Int64) -> some View {
+        let node = row.node
+        let hasChildren = !node.children.isEmpty
+        let isExpanded = expanded.contains(node.id)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                if hasChildren {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2).foregroundColor(.accentColor).frame(width: 12)
+                } else if row.depth > 0 {
+                    Spacer().frame(width: 12)
+                }
+                Text(row.depth == 0 ? node.id : node.name)
+                    .font(.caption.bold())
+                    .lineLimit(2)
+                Spacer()
+                Text(formatBytes(node.bytes)).font(.caption.bold())
+                Text(String(format: "%.1f%%", Double(node.bytes) / Double(total) * 100))
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+            ProgressView(value: Double(node.bytes) / Double(total))
+                .padding(.leading, row.depth == 0 ? 0 : 16)
+            if row.depth > 0 {
+                Text(node.id).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                    .padding(.leading, 16)
+            }
+        }
+        .padding(.vertical, 2)
+        .padding(.leading, CGFloat(row.depth) * 12)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard hasChildren else { return }
+            if isExpanded {
+                expanded.remove(node.id)
+            } else {
+                expanded.insert(node.id)
+            }
+        }
+    }
+
+    private func flatten(_ nodes: [DirNode], depth: Int = 0) -> [FlatRow] {
+        var result: [FlatRow] = []
+        for node in nodes {
+            result.append(FlatRow(node: node, depth: depth))
+            if expanded.contains(node.id) && !node.children.isEmpty {
+                result.append(contentsOf: flatten(Array(node.children.prefix(60)), depth: depth + 1))
+            }
+        }
+        return result
+    }
+
+    // MARK: - 目录树构建
+
+    private final class TreeNode {
+        let name: String
+        let path: String
+        var bytes: Int64 = 0
+        var children: [String: TreeNode] = [:]
+        init(name: String, path: String) {
+            self.name = name
+            self.path = path
+        }
+    }
+
+    private static func buildTree(entries: [ScannedEntry]) -> [TreeNode] {
+        let root = TreeNode(name: "", path: "")
+        for entry in entries where !entry.isDirectory {
+            let comps = entry.relativePath.split(separator: "/").map(String.init)
+            guard comps.count > 1 else { continue }
+            var current = root
+            for comp in comps.dropLast() {
+                let childPath = current.path.isEmpty ? comp : current.path + "/" + comp
+                let child: TreeNode
+                if let existing = current.children[comp] {
+                    child = existing
+                } else {
+                    child = TreeNode(name: comp, path: childPath)
+                    current.children[comp] = child
+                }
+                child.bytes += entry.size
+                current = child
+            }
+        }
+        return Array(root.children.values)
+    }
+
+    private static func convert(_ node: TreeNode) -> DirNode {
+        let children = node.children.values
+            .map { convert($0) }
+            .sorted { $0.bytes > $1.bytes }
+        return DirNode(id: node.path, name: node.name, bytes: node.bytes, children: children)
+    }
+
+    /// 顶层列表仍按「前 4 层目录」聚合；不足 4 层就到叶子目录为止。点开后展示其下所有子目录。
+    private static func topLevelNodes(entries: [ScannedEntry]) -> [DirNode] {
+        let roots = buildTree(entries: entries).sorted { $0.bytes > $1.bytes }
+
+        func collect(_ node: TreeNode, depth: Int, into out: inout [TreeNode]) {
+            if depth >= 4 || node.children.isEmpty {
+                out.append(node)
+                return
+            }
+            for child in node.children.values.sorted(by: { $0.bytes > $1.bytes }) {
+                collect(child, depth: depth + 1, into: &out)
+            }
+        }
+
+        var picked: [TreeNode] = []
+        for root in roots {
+            collect(root, depth: 1, into: &picked)
+        }
+        return picked
+            .sorted { $0.bytes > $1.bytes }
+            .map { convert($0) }
     }
 }
 
