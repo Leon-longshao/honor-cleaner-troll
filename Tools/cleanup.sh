@@ -113,9 +113,26 @@ locate_container() {
   return 1
 }
 
+is_resource_pack_path() {
+  case "$1" in
+    */qtsvfsfile/packages/*|*/qtsresource/packages/*|*/resvfs/packages/*) return 0 ;;
+    */ips_download/*) return 0 ;;
+  esac
+  return 1
+}
+
 is_protected() {
   local lower
   lower=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  # 游戏按需下载的资源包 / 下载残留位于 Library/Application Support 下，
+  # 但属于可重新下载的资源数据（不是账号存档），仅跳过前缀与 .db 保护，关键词仍校验
+  if is_resource_pack_path "$lower"; then
+    case "$lower" in
+      *account*|*savedata*|*playerdata*|*playerpref*|*config*|*setting*|*login*|*token*|*keychain*|*keystore*|*profile*|*security*|*log*) return 0 ;;
+      *.plist|*.key|*.json|*.xml|*.txt) return 0 ;;
+    esac
+    return 1
+  fi
   case "$lower" in
     library/preferences/*|library/application\ support/*|library/cookies/*|library/state\ restoration/*) return 0 ;;
   esac
@@ -210,6 +227,16 @@ while IFS="$(printf '\t')" read -r rel size mtime; do
 
   if [ "${lower#tmp/}" != "$lower" ] && [ "$age_hours" -ge "$TEMP_HOURS" ]; then
     category="临时文件"; risk="safe"
+
+  elif is_resource_pack_path "$lower"; then
+    if [ "$INCLUDE_MODERATE" = "1" ] && [ "$size" -ge "$MIN_BYTES" ]; then
+      case "$lower" in
+        */ips_download/*)
+          if [ "$age_hours" -ge 24 ]; then category="下载残留"; risk="moderate"; fi ;;
+        *)
+          if [ "$age_days" -ge 1 ]; then category="游戏资源包"; risk="moderate"; fi ;;
+      esac
+    fi
 
   elif [ "$age_days" -ge "$RECENT_DAYS" ]; then
     ver=$(extract_version "$rel")
