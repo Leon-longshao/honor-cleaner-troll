@@ -3,10 +3,13 @@
 //  HonorCleaner (TrollStore / Jailbreak 共用)
 //
 //  定位王者荣耀的 Bundle 容器与 Data 容器。
-//  主方案：遍历 /var/mobile/Containers/Data/Application/*，读取容器内
-//          .com.apple.mobile_container_manager.metadata.plist 的 MCMMetadataIdentifier；
-//          读不到 metadata 时退回读取扩展属性 com.apple.containermanager.identifier。
-//  备选方案：LSApplicationWorkspace（私有 API，先 dlopen MobileCoreServices）。
+//  方案（按可靠性依次兜底，全部只读、不调用任何可能触发崩溃的私有函数）：
+//    1) 遍历 /var/mobile/Containers/Data/Application/*，读取容器内
+//       .com.apple.mobile_container_manager.metadata.plist 的 MCMMetadataIdentifier；
+//    2) 读不到 metadata 时读取扩展属性 com.apple.containermanager.identifier；
+//    3) 仍读不到时，利用 Data 容器与 Bundle 容器共用同一 UUID 的规律，
+//       从 Bundle/Application/<UUID>/Payload/*.app/Info.plist 反查 bundle id；
+//    4) 全部未命中时，才用 LSApplicationWorkspace（每个 selector 都先 responds 检查）。
 //  同时产出 LocateDiagnostics，界面直接显示哪一步失败（权限 / 路径 / 匹配）。
 //
 
@@ -28,6 +31,7 @@ struct LocateDiagnostics {
     var bundleDirStatus = "未执行"
     var metadataHitCount = 0
     var xattrHitCount = 0
+    var uuidHitCount = 0
     var discoveredBundleIDs: [String] = []
     var workspaceStatus = "未执行"
     var matched: [String] = []
@@ -36,7 +40,7 @@ struct LocateDiagnostics {
         var lines: [String] = []
         lines.append("Data 目录：\(dataDirStatus)")
         lines.append("Bundle 目录：\(bundleDirStatus)")
-        lines.append("metadata 命中：\(metadataHitCount) 个容器（xattr 兜底 \(xattrHitCount) 个）")
+        lines.append("识别命中：metadata \(metadataHitCount) 个 · xattr \(xattrHitCount) 个 · UUID 反查 \(uuidHitCount) 个")
         if !discoveredBundleIDs.isEmpty {
             let shown = discoveredBundleIDs.prefix(10).joined(separator: ", ")
             let more = discoveredBundleIDs.count > 10 ? " …共 \(discoveredBundleIDs.count) 个" : ""
@@ -61,7 +65,6 @@ enum AppLocator {
     /// 查找王者荣耀（精确 bundle id + sgame 模糊匹配），带诊断信息
     static func locate(bundleIDs: [String]) -> (installations: [GameInstallation], diagnostics: LocateDiagnostics) {
         var diag = LocateDiagnostics()
-        let fm = FileManager.default
         let dataRoot = containersRoot.appendingPathComponent("Data/Application")
         let bundleRoot = containersRoot.appendingPathComponent("Bundle/Application")
 
@@ -76,23 +79,29 @@ enum AppLocator {
             diag.dataDirStatus = "读取失败：\(msg)"
         }
 
-        // 2) 扫描应用包目录，建立 bundleID -> (容器, 显示名, 版本)
+        // 2) 扫描应用包目录，建立 bundleID -> 容器/名称/版本，同时建立 UUID -> bundleID
         var bundleInfoByID: [String: (container: URL, name: String, version: String)] = [:]
+        var bundleIDByUUID: [String: String] = [:]
         switch listDirectory(bundleRoot) {
         case .success(let containers):
             diag.bundleDirStatus = "\(containers.count) 项"
             for container in containers {
                 let payload = container.appendingPathComponent("Payload")
-                guard let apps = try? fm.contentsOfDirectory(at: payload, includingPropertiesForKeys: nil) else { continue }
+                guard let apps = try? FileManager.default.contentsOfDirectory(
+                    at: payload,
+                    includingPropertiesForKeys: nil,
+                    options: []
+                ) else { continue }
                 for app in apps where app.pathExtension == "app" {
-                    let info = app.appendingPathComponent("Info.plist")
-                    guard let dict = NSDictionary(contentsOf: info),
+                    let infoURL = app.appendingPathComponent("Info.plist")
+                    guard let dict = readPlist(infoURL),
                           let bid = dict["CFBundleIdentifier"] as? String else { continue }
                     let name = (dict["CFBundleDisplayName"] as? String)
                         ?? (dict["CFBundleName"] as? String)
                         ?? bid
                     let version = (dict["CFBundleShortVersionString"] as? String) ?? "未知"
                     bundleInfoByID[bid] = (container, name, version)
+                    bundleIDByUUID[container.lastPathComponent] = bid
                 }
             }
         case .failure(let msg):
@@ -101,21 +110,24 @@ enum AppLocator {
 
         // 3) Data 容器 UUID -> bundleID
         var dataByID: [String: URL] = [:]
-        var metaHits = 0
         for container in dataEntries {
-            let meta = container.appendingPathComponent(metadataFileName)
-            if let dict = NSDictionary(contentsOf: meta),
+            let uuid = container.lastPathComponent
+            if let dict = readPlist(container.appendingPathComponent(metadataFileName)),
                let bid = dict["MCMMetadataIdentifier"] as? String {
                 dataByID[bid] = container
-                metaHits += 1
+                diag.metadataHitCount += 1
                 continue
             }
             if let bid = identifierFromXattr(container) {
                 dataByID[bid] = container
                 diag.xattrHitCount += 1
+                continue
+            }
+            if let bid = bundleIDByUUID[uuid] {
+                dataByID[bid] = container
+                diag.uuidHitCount += 1
             }
         }
-        diag.metadataHitCount = metaHits
         diag.discoveredBundleIDs = dataByID.keys.sorted()
 
         func isWanted(_ bid: String) -> Bool {
@@ -137,7 +149,7 @@ enum AppLocator {
         }
         results.sort { $0.bundleID < $1.bundleID }
 
-        // 4) 兜底：LaunchServices
+        // 4) 兜底：LaunchServices（仅在前面完全没找到时尝试，所有调用均先 responds 检查）
         if results.isEmpty {
             results = findViaWorkspace(isWanted: isWanted, diag: &diag)
         }
@@ -159,15 +171,16 @@ enum AppLocator {
     }
 
     private static func listDirectory(_ url: URL) -> ListResult {
+        let fm = FileManager.default
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
             return .failure("路径不存在 \(url.path)")
         }
         guard isDir.boolValue else {
             return .failure("不是目录 \(url.path)")
         }
         do {
-            let entries = try FileManager.default.contentsOfDirectory(
+            let entries = try fm.contentsOfDirectory(
                 at: url,
                 includingPropertiesForKeys: nil,
                 options: []
@@ -177,6 +190,15 @@ enum AppLocator {
             let ns = error as NSError
             return .failure("\(ns.domain) code=\(ns.code) \(ns.localizedDescription)")
         }
+    }
+
+    /// 用 PropertyListSerialization 读取 plist；失败返回 nil，不抛异常
+    private static func readPlist(_ url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) else {
+            return nil
+        }
+        return object as? [String: Any]
     }
 
     private static func identifierFromXattr(_ url: URL) -> String? {
@@ -189,7 +211,7 @@ enum AppLocator {
         return String(bytes: buffer[0..<read], encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    // MARK: - LaunchServices 兜底
+    // MARK: - LaunchServices 兜底（全量 responds 保护）
 
     private static func findViaWorkspace(
         isWanted: (String) -> Bool,
@@ -201,28 +223,32 @@ enum AppLocator {
             "/System/Library/PrivateFrameworks/LaunchServices.framework/LaunchServices"
         ]
         for path in frameworks {
-            dlopen(path, RTLD_LAZY)
+            _ = dlopen(path, RTLD_LAZY)
         }
 
-        guard let cls = NSClassFromString("LSApplicationWorkspace") else {
+        // 兼容 iOS 15：类方法可能是 defaultWorkspace，也可能是 default
+        guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObjectProtocol else {
             diag.workspaceStatus = "LSApplicationWorkspace 类不可用"
             return []
         }
-        let selDefault = NSSelectorFromString("default")
-        guard let meta = object_getClass(cls) else {
-            diag.workspaceStatus = "元类不可用"
+        let candidates = ["defaultWorkspace", "default"]
+        var workspace: NSObjectProtocol?
+        for name in candidates {
+            let sel = NSSelectorFromString(name)
+            guard workspaceClass.responds(to: sel) else { continue }
+            if let obj = workspaceClass.perform(sel)?.takeUnretainedValue() as? NSObjectProtocol {
+                workspace = obj
+                break
+            }
+        }
+        guard let ws = workspace else {
+            diag.workspaceStatus = "defaultWorkspace/default 均不可用"
             return []
         }
-        let imp = class_getMethodImplementation(meta, selDefault)
-        typealias DefaultFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
-        let defaultFn = unsafeBitCast(imp, to: DefaultFn.self)
-        guard let workspace = defaultFn(cls, selDefault)?.takeUnretainedValue() as? NSObjectProtocol else {
-            diag.workspaceStatus = "default() 返回空"
-            return []
-        }
+
         let selAll = NSSelectorFromString("allApplications")
-        guard workspace.responds(to: selAll),
-              let apps = workspace.perform(selAll)?.takeUnretainedValue() as? [NSObjectProtocol] else {
+        guard ws.responds(to: selAll),
+              let apps = ws.perform(selAll)?.takeUnretainedValue() as? [NSObjectProtocol] else {
             diag.workspaceStatus = "allApplications 不可用"
             return []
         }
@@ -236,26 +262,36 @@ enum AppLocator {
                   isWanted(bid) else { continue }
 
             let selData = NSSelectorFromString("dataContainerURL")
+            let selContainer = NSSelectorFromString("containerURL")
             let selBundle = NSSelectorFromString("bundleURL")
             let selBundleContainer = NSSelectorFromString("bundleContainerURL")
-            let dataURL = app.responds(to: selData)
-                ? app.perform(selData)?.takeUnretainedValue() as? URL
-                : nil
-            var bundleURL = app.responds(to: selBundle)
-                ? app.perform(selBundle)?.takeUnretainedValue() as? URL
-                : nil
-            if bundleURL == nil && app.responds(to: selBundleContainer) {
-                bundleURL = app.perform(selBundleContainer)?.takeUnretainedValue() as? URL
+
+            var dataURL: URL?
+            if app.responds(to: selData) {
+                dataURL = app.perform(selData)?.takeUnretainedValue() as? URL
+            }
+            if dataURL == nil, app.responds(to: selContainer) {
+                dataURL = app.perform(selContainer)?.takeUnretainedValue() as? URL
             }
             guard let dataURL else { continue }
+
+            var bundleURL: URL?
+            if app.responds(to: selBundle) {
+                bundleURL = app.perform(selBundle)?.takeUnretainedValue() as? URL
+            }
+            if bundleURL == nil, app.responds(to: selBundleContainer) {
+                bundleURL = app.perform(selBundleContainer)?.takeUnretainedValue() as? URL
+            }
 
             var name = bid
             var version = "未知"
             var container = bundleURL ?? URL(fileURLWithPath: "/")
             if let bundleURL {
-                let info = bundleURL.appendingPathComponent("Info.plist")
-                if let dict = NSDictionary(contentsOf: info) {
-                    name = (dict["CFBundleDisplayName"] as? String) ?? (dict["CFBundleName"] as? String) ?? bid
+                let infoURL = bundleURL.appendingPathComponent("Info.plist")
+                if let dict = readPlist(infoURL) {
+                    name = (dict["CFBundleDisplayName"] as? String)
+                        ?? (dict["CFBundleName"] as? String)
+                        ?? bid
                     version = (dict["CFBundleShortVersionString"] as? String) ?? "未知"
                 }
                 container = bundleURL.deletingLastPathComponent()
