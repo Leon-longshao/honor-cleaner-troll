@@ -1,0 +1,361 @@
+//
+//  HonorCleanerApp.swift
+//  HonorCleaner (Jailbreak / root edition)
+//
+//  通用图形界面：TrollStore 版与越狱版共用，各自提供 @main 入口。
+//  扫描王者荣耀数据容器 → 按安全规则预览 → 用户确认后清理。
+//
+
+import SwiftUI
+
+struct HonorCleanerRootView: View {
+    @State private var installations: [GameInstallation] = []
+    @State private var selectedBundleID: String?
+    @State private var report: ScanReport?
+    @State private var selectedPaths: Set<String> = []
+    @State private var categoryFilter: CleanCategory? = nil
+    @State private var searchText = ""
+    @State private var mode: CleanMode = .direct
+    @State private var statusText = "等待扫描"
+    @State private var isBusy = false
+    @State private var showConfirm = false
+    @State private var lastResult: CleanResult?
+    @State private var showResult = false
+    @State private var config = CleanRules.Configuration()
+
+    private var currentInstallation: GameInstallation? {
+        installations.first { $0.bundleID == selectedBundleID } ?? installations.first
+    }
+
+    private var filteredRecommendations: [CleanRecommendation] {
+        guard let report else { return [] }
+        return report.recommendations.filter { rec in
+            if let categoryFilter, rec.category != categoryFilter { return false }
+            if !searchText.isEmpty && !rec.entry.relativePath.localizedCaseInsensitiveContains(searchText) { return false }
+            return true
+        }.sorted { $0.entry.size > $1.entry.size }
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                let capable = PlatformAccess.isRoot || PlatformAccess.hasNoContainerEntitlement
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Image(systemName: capable ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                            .foregroundColor(capable ? .green : .red)
+                        Text(PlatformAccess.environmentSummary).font(.footnote)
+                    }
+                    if !capable {
+                        Text("必须用 TrollStore 安装本 App（或越狱 root 运行）才能访问游戏数据容器。")
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+                .padding()
+                .background(capable ? Color.green.opacity(0.10) : Color.red.opacity(0.12))
+
+                if let install = currentInstallation {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(install.displayName).font(.headline)
+                            Text("\(install.bundleID) · v\(install.appVersion)").font(.caption).foregroundColor(.secondary)
+                            Text(install.dataContainerURL.path).font(.caption2).foregroundColor(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                    }
+                    .padding()
+                    .background(Color.secondary.opacity(0.08))
+                }
+
+                if let report {
+                    summaryView(report)
+                }
+
+                HStack {
+                    Button {
+                        startScan()
+                    } label: {
+                        Label("扫描游戏目录", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isBusy || currentInstallation == nil)
+
+                    if let report, report.cleanableCount > 0 {
+                        Button {
+                            showConfirm = true
+                        } label: {
+                            Label("清理已选 (\(selectedPaths.count))", systemImage: "trash")
+                        }
+                        .disabled(isBusy || selectedPaths.isEmpty)
+                    }
+                }
+                .padding()
+                .buttonStyle(.borderedProminent)
+
+                Text(statusText).font(.caption).foregroundColor(.secondary)
+                    .padding(.horizontal)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let report {
+                    filterBar(report)
+                    List {
+                        ForEach(filteredRecommendations) { rec in
+                            recommendationRow(rec, containerPath: report.containerPath)
+                        }
+                    }
+                    .listStyle(.plain)
+                } else {
+                    Spacer()
+                    Text("点击「扫描游戏目录」分析可清理资源。扫描过程只读，不会改动任何文件。")
+                        .font(.subheadline).foregroundColor(.secondary)
+                        .multilineTextAlignment(.center).padding()
+                    Spacer()
+                }
+            }
+            .navigationTitle("王者荣耀资源清理")
+            .navigationBarItems(trailing: Button("清空隔离区") { purgeTrash() }.disabled(isBusy))
+            .onAppear { reloadInstallations() }
+            .alert("确认清理", isPresented: $showConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("执行清理", role: .destructive) { performClean() }
+            } message: {
+                if let report {
+                    Text("将按「\(mode.rawValue)」处理 \(selectedPaths.count) 个文件，预计释放 \(formatBytes(selectedBytes(report: report)))。账号与存档数据已自动排除。")
+                }
+            }
+            .alert("清理完成", isPresented: $showResult) {
+                Button("好", role: .cancel) {}
+            } message: {
+                if let result = lastResult {
+                    Text("已处理 \(result.deletedPaths.count) 个文件，释放 \(formatBytes(result.deletedBytes))。失败 \(result.failedPaths.count) 项，跳过受保护 \(result.skippedProtected) 项。")
+                }
+            }
+        }
+    }
+
+    // MARK: - 子视图
+
+    private func summaryView(_ report: ScanReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("总占用").font(.caption).foregroundColor(.secondary)
+                    Text(formatBytes(report.totalBytes)).font(.title3.bold())
+                }
+                Spacer()
+                VStack(alignment: .trailing) {
+                    Text("建议可清理").font(.caption).foregroundColor(.secondary)
+                    Text(formatBytes(report.cleanableBytes)).font(.title3.bold()).foregroundColor(.green)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(CleanCategory.allCases, id: \.self) { cat in
+                        let bytes = report.groupedBytes[cat] ?? 0
+                        if bytes > 0 {
+                            Button {
+                                categoryFilter = (categoryFilter == cat) ? nil : cat
+                            } label: {
+                                Text("\(cat.displayName) \(formatBytes(bytes))")
+                                    .font(.caption).padding(6)
+                                    .background(categoryFilter == cat ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.1))
+                                    .cornerRadius(6)
+                            }
+                        }
+                    }
+                }
+            }
+            HStack {
+                Text("模式：")
+                Picker("", selection: $mode) {
+                    ForEach(CleanMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.menu)
+                Spacer()
+                Button("全选可清理") {
+                    selectedPaths = Set(report.recommendations.filter(\.isCleanable).map(\.entry.relativePath))
+                }
+                Button("取消全选") { selectedPaths.removeAll() }
+            }
+            .font(.caption)
+        }
+        .padding()
+        .background(Color.secondary.opacity(0.05))
+    }
+
+    private func filterBar(_ report: ScanReport) -> some View {
+        HStack {
+            SearchBar(text: $searchText)
+            if let categoryFilter {
+                Button("筛选：\(categoryFilter.displayName) ×") { self.categoryFilter = nil }
+                    .font(.caption)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    private func recommendationRow(_ rec: CleanRecommendation, containerPath: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            if rec.isCleanable {
+                Checkbox(isChecked: selectedPaths.contains(rec.id)) {
+                    if selectedPaths.contains(rec.id) {
+                        selectedPaths.remove(rec.id)
+                    } else {
+                        selectedPaths.insert(rec.id)
+                    }
+                }
+            } else {
+                Image(systemName: "lock.shield").foregroundColor(.secondary).frame(width: 22)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(rec.entry.relativePath).font(.caption).lineLimit(2)
+                Text(rec.reason).font(.caption2).foregroundColor(.secondary)
+                Text(cleanRiskLabel(rec.risk)).font(.caption2)
+                    .foregroundColor(rec.risk == .safe ? .green : rec.risk == .moderate ? .orange : .secondary)
+            }
+            Spacer()
+            VStack(alignment: .trailing) {
+                Text(formatBytes(rec.entry.size)).font(.caption.monospacedDigit())
+                Text(rec.category.displayName).font(.caption2).foregroundColor(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .opacity(rec.isCleanable ? 1 : 0.55)
+    }
+
+    private func cleanRiskLabel(_ risk: CleanRisk) -> String {
+        switch risk {
+        case .safe:       return "低风险 · 可重建"
+        case .moderate:   return "中风险 · 首次使用可能重新下载"
+        case .doNotTouch: return "受保护"
+        }
+    }
+
+    private func selectedBytes(report: ScanReport) -> Int64 {
+        let map = Dictionary(uniqueKeysWithValues: report.recommendations.map { ($0.entry.relativePath, $0.entry.size) })
+        return selectedPaths.reduce(0) { $0 + (map[$1] ?? 0) }
+    }
+
+    // MARK: - 操作
+
+    private func reloadInstallations() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = AppLocator.find(bundleIDs: config.bundleIDs)
+            DispatchQueue.main.async {
+                self.installations = found
+                if self.selectedBundleID == nil { self.selectedBundleID = found.first?.bundleID }
+                if found.isEmpty {
+                    self.statusText = "未找到王者荣耀数据容器（请确认游戏已安装且以 root 运行）"
+                }
+            }
+        }
+    }
+
+    private func startScan() {
+        guard let install = currentInstallation else { return }
+        let container = install.dataContainerURL
+        guard PlatformAccess.canAccessContainer(container) else {
+            statusText = "无法读取游戏容器：请确认已用 TrollStore 安装（需 no-container 权限），或越狱 root 运行。"
+            return
+        }
+        isBusy = true
+        statusText = "正在扫描 \(install.dataContainerURL.lastPathComponent) …"
+        let bid = install.bundleID
+        let version = install.appVersion
+        let rules = config
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let entries = try ContainerScanner.scan(containerURL: container) { done, total in
+                    DispatchQueue.main.async {
+                        self.statusText = "扫描中 \(done)/\(total)"
+                    }
+                }
+                let report = CleanRules.buildReport(
+                    bundleID: bid,
+                    containerPath: container.path,
+                    gameVersion: version,
+                    entries: entries,
+                    config: rules
+                )
+                DispatchQueue.main.async {
+                    self.report = report
+                    self.selectedPaths = Set(report.recommendations.filter { $0.risk == .safe }.map(\.entry.relativePath))
+                    self.statusText = "扫描完成：\(entries.count) 个条目，建议可清理 \(formatBytes(report.cleanableBytes))"
+                    self.isBusy = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.statusText = "扫描失败：\(error.localizedDescription)"
+                    self.isBusy = false
+                }
+            }
+        }
+    }
+
+    private func performClean() {
+        guard let report else { return }
+        isBusy = true
+        statusText = "正在清理…"
+        let paths = selectedPaths
+        let chosenMode = mode
+        let rules = config
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = CleanerEngine.execute(
+                report: report,
+                selectedPaths: paths,
+                mode: chosenMode,
+                config: rules
+            )
+            DispatchQueue.main.async {
+                self.lastResult = result
+                self.isBusy = false
+                self.statusText = "完成：释放 \(formatBytes(result.deletedBytes))"
+                self.showResult = true
+                self.startScan() // 清理后重新扫描刷新
+            }
+        }
+    }
+
+    private func purgeTrash() {
+        guard let install = currentInstallation else { return }
+        isBusy = true
+        let container = install.dataContainerURL
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = CleanerEngine.purgeQuarantine(for: container)
+            DispatchQueue.main.async {
+                self.isBusy = false
+                self.lastResult = result
+                self.statusText = "隔离区已清空，释放 \(formatBytes(result.deletedBytes))"
+                self.showResult = true
+            }
+        }
+    }
+}
+
+// MARK: - 小型 UI 组件
+
+private struct Checkbox: View {
+    let isChecked: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                .foregroundColor(isChecked ? .accentColor : .secondary)
+        }
+        .buttonStyle(.plain)
+        .frame(width: 22)
+    }
+}
+
+private struct SearchBar: View {
+    @Binding var text: String
+    var body: some View {
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+            TextField("搜索路径", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+        }
+    }
+}

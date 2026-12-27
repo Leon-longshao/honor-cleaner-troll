@@ -1,0 +1,45 @@
+# XcodeGen 工程配置 — TrollStore 版 HonorCleaner
+# 生成工程：xcodegen generate --spec project.yml
+# 也可不用 XcodeGen，直接在 Xcode 新建 iOS App 项目并加入下列 sources 文件。
+#
+# 关键点：CODE_SIGNING_ALLOWED = NO，由 TrollStore 在安装时重签并注入 entitlements。
+
+name: HonorCleaner
+options:
+  bundleIdPrefix: com.honorcleaner
+  deploymentTarget:
+    iOS: "15.0"
+  XcodeVersion: "15.0"
+
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.honorcleaner.troll
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_ENTITLEMENTS: HonorCleaner.entitlements
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    SDKROOT: iphoneos
+    SUPPORTED_PLATFORMS: iphoneos
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: "王者荣耀资源清理"
+    INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    INFOPLIST_KEY_UIRequiredDeviceCapabilities: arm64
+
+targets:
+  HonorCleaner:
+    type: application
+    platform: iOS
+    sources:
+      - path: HonorCleanerTrollApp.swift
+      - path: ../Shared
+      - path: ../Jailbreak/AppLocator.swift
+      - path: ../Jailbreak/ContainerScanner.swift
+      - path: ../Jailbreak/CleanerEngine.swift
+      - path: ../Jailbreak/HonorCleanerApp.swift
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: HonorCleaner.entitlements

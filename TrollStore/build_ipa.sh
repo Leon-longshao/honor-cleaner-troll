@@ -1,0 +1,61 @@
+#!/bin/bash
+#
+#  HonorCleaner (TrollStore edition) — macOS 一键编译打包 IPA
+#
+#  前置条件：
+#    - macOS + Xcode 命令行工具（xcodebuild）
+#    - XcodeGen：brew install xcodegen
+#
+#  使用：
+#    cd HonorCleaner/TrollStore
+#    bash build_ipa.sh
+#
+#  产物：HonorCleaner/TrollStore/HonorCleaner.ipa
+#  安装：把 IPA 通过 AirDrop 或「文件」App 传到 iPhone，在 TrollStore 中选择安装。
+#        巨魔会自动注入 platform-application 与 no-container，无需越狱、无需 root。
+#
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
+
+command -v xcodegen >/dev/null 2>&1 || {
+  echo "缺少 xcodegen，请先执行：brew install xcodegen" >&2
+  exit 1
+}
+command -v xcodebuild >/dev/null 2>&1 || {
+  echo "缺少 xcodebuild，请先安装 Xcode 命令行工具：xcode-select --install" >&2
+  exit 1
+}
+
+echo "== 1/3 生成 Xcode 工程 =="
+xcodegen generate --spec project.yml
+
+echo "== 2/3 编译 Release-iphoneos =="
+xcodebuild \
+  -project HonorCleaner.xcodeproj \
+  -scheme HonorCleaner \
+  -configuration Release \
+  -sdk iphoneos \
+  -derivedDataPath "$SCRIPT_DIR/build" \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  build
+
+APP="$SCRIPT_DIR/build/Build/Products/Release-iphoneos/HonorCleaner.app"
+[ -d "$APP" ] || { echo "未找到编译产物：$APP" >&2; exit 1; }
+echo "二进制架构："
+lipo -info "$APP/HonorCleaner"
+
+echo "== 3/3 打包 IPA =="
+TMP_PKG="$(mktemp -d "${TMPDIR:-/tmp}/honorcleaner.XXXXXX")"
+trap 'rm -rf -- "$TMP_PKG"' EXIT
+mkdir -p "$TMP_PKG/Payload"
+cp -R "$APP" "$TMP_PKG/Payload/HonorCleaner.app"
+(cd "$TMP_PKG" && zip -qry "$SCRIPT_DIR/HonorCleaner.ipa" Payload)
+
+echo "------------------------------------------------------------"
+echo "完成：$SCRIPT_DIR/HonorCleaner.ipa"
+echo "安装：AirDrop / 文件 App 传到 iPhone → TrollStore → 安装 IPA"
+echo "首次打开后，顶部应显示「TrollStore 环境 ... 可读写游戏容器」"
+echo "------------------------------------------------------------"

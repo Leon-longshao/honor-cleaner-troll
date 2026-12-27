@@ -1,0 +1,38 @@
+name: Build HonorCleaner IPA (TrollStore)
+
+# 在 macOS runner 上编译未签名 .app 并打包为 TrollStore 可安装的 IPA。
+# 推送到 main/master 或手动点 Run workflow 都会触发构建。
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build IPA
+        run: bash TrollStore/build_ipa.sh
+
+      - name: Verify IPA structure
+        run: |
+          unzip -l TrollStore/HonorCleaner.ipa | head -n 30
+          test -f TrollStore/HonorCleaner.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HonorCleaner-TrollStore-IPA
+          path: TrollStore/HonorCleaner.ipa
+          if-no-files-found: error
+          retention-days: 90
