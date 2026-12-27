@@ -25,6 +25,7 @@ struct HonorCleanerRootView: View {
     @State private var diagnostics: LocateDiagnostics?
     @State private var catalog: [GameInstallation] = []
     @State private var showPicker = false
+    @State private var showBreakdown = false
 
     private var currentInstallation: GameInstallation? {
         installations.first { $0.bundleID == selectedBundleID } ?? installations.first
@@ -76,6 +77,9 @@ struct HonorCleanerRootView: View {
 
                 if let report {
                     summaryView(report)
+                        .sheet(isPresented: $showBreakdown) {
+                            DirectoryBreakdownView(report: report)
+                        }
                 }
 
                 HStack {
@@ -156,7 +160,10 @@ struct HonorCleanerRootView: View {
                 Button("执行清理", role: .destructive) { performClean() }
             } message: {
                 if let report {
-                    Text("将按「\(mode.rawValue)」处理 \(selectedPaths.count) 个文件，预计释放 \(formatBytes(selectedBytes(report: report)))。账号与存档数据已自动排除。")
+                    let moderateCount = report.recommendations.filter {
+                        selectedPaths.contains($0.entry.relativePath) && $0.risk == .moderate
+                    }.count
+                    Text("将按「\(mode.rawValue)」处理 \(selectedPaths.count) 个文件，预计释放 \(formatBytes(selectedBytes(report: report)))。账号与存档数据已自动排除。" + (moderateCount > 0 ? "\n其中 \(moderateCount) 项为中风险资源包：删除后进入对应英雄/皮肤/玩法时会自动重新下载（消耗等量流量）。建议先用「隔离删除」，确认游戏正常后再清空隔离区。" : ""))
                 }
             }
             .alert("清理完成", isPresented: $showResult) {
@@ -223,6 +230,20 @@ struct HonorCleanerRootView: View {
                 Button("取消全选") { selectedPaths.removeAll() }
             }
             .font(.caption)
+            Button {
+                showBreakdown = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chart.pie")
+                    Text("空间分布：最大目录 \(report.directoryBreakdown.first?.path ?? "-") 占 \(formatBytes(report.directoryBreakdown.first?.bytes ?? 0))，点开看完整明细")
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }
+                .font(.caption2)
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(.accentColor)
         }
         .padding()
         .background(Color.secondary.opacity(0.05))
@@ -408,6 +429,48 @@ private struct SearchBar: View {
                 .textFieldStyle(.roundedBorder)
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
+        }
+    }
+}
+
+/// 空间占用分布：按前 4 层目录聚合，回答「几十 GB 到底占在哪」
+private struct DirectoryBreakdownView: View {
+    let report: ScanReport
+    @Environment(\.dismiss) private var dismiss
+
+    struct DirUsage: Identifiable {
+        let id: String
+        let bytes: Int64
+    }
+
+    var body: some View {
+        let rows = report.directoryBreakdown.prefix(40).map { DirUsage(id: $0.path, bytes: $0.bytes) }
+        let total = max(report.totalBytes, 1)
+        NavigationView {
+            List {
+                Section {
+                    ForEach(rows) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(formatBytes(row.bytes)).font(.caption.bold())
+                                Spacer()
+                                Text(String(format: "%.1f%%", Double(row.bytes) / Double(total) * 100))
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                            ProgressView(value: Double(row.bytes) / Double(total))
+                            Text(row.id).font(.caption2).foregroundColor(.secondary).lineLimit(2)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("合计 \(formatBytes(report.totalBytes)) · \(report.entries.filter { !$0.isDirectory }.count) 个文件")
+                } footer: {
+                    Text("路径按「前 4 层目录」聚合。QtsVFSFile 是游戏按需下载的资源包库（每个 *.db 是一个分包），主界面筛选「游戏资源包」可逐项查看。")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("空间占用分布")
+            .navigationBarItems(trailing: Button("关闭") { dismiss() })
         }
     }
 }
