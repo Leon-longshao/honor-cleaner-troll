@@ -13,8 +13,12 @@ import Foundation
 struct CleanRules {
 
     struct Configuration {
-        /// 目标 App 的 Bundle ID（王者荣耀国服）
-        var bundleIDs: [String] = ["com.tencent.tmgp.sgame"]
+        /// 目标 App 的 Bundle ID（王者荣耀：国服 / 体验服 / 国际服；另外 AppLocator 还会用 sgame 模糊匹配兜底）
+        var bundleIDs: [String] = [
+            "com.tencent.tmgp.sgame",
+            "com.tencent.tmgp.sgamece",
+            "com.levelinfinite.sgameGlobal"
+        ]
 
         /// 资源文件至少多少天未被修改，才视为「过期」
         var expiredResourceMinAgeDays: Int = 14
